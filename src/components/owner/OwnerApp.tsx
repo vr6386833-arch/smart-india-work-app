@@ -98,7 +98,7 @@ interface OwnerAppProps {
   onExitOwnerMode?: () => void;
   ownerAuthVerified?: boolean;
   ownerAuthEmail?: string | null;
-  onVerifyOwnerGoogle?: () => Promise<void>;
+  onVerifyOwnerGoogle?: () => Promise<boolean | void>;
   supportTickets?: SupportTicket[];
   onUpdateSupportTicket?: (ticketId: string, replyText: string, nextStatus?: SupportTicket['status']) => void;
 }
@@ -1356,6 +1356,34 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
         </div>
       </div>
 
+      {/* Owner Gmail Verification Notice inside Member Control when unverified */}
+      {!ownerAuthVerified && onVerifyOwnerGoogle && (
+        <div className="bg-amber-950/50 border border-amber-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-black text-amber-300">
+              {language === 'hi'
+                ? '🔒 सभी फोन पर Hold / Unhold और Remove लागू करने के लिए Owner Gmail वेरिफाई करें'
+                : '🔒 Verify Owner Gmail to sync Hold / Unhold / Remove live across all phones'}
+            </p>
+            <p className="text-[11px] text-amber-200/80">
+              {language === 'hi'
+                ? 'डेटाबेस सुरक्षा नियम के तहत केवल सत्यापित ओनर Gmail से ही सदस्य स्टेटस सभी डिवाइस पर बदलता है।'
+                : 'Database security rules require verified Owner Gmail before member state updates save to cloud.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.playTap();
+              void onVerifyOwnerGoogle();
+            }}
+            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shrink-0 shadow-md"
+          >
+            {language === 'hi' ? '🛡️ Gmail से ओनर वेरिफाई करें' : '🛡️ Verify Owner Gmail'}
+          </button>
+        </div>
+      )}
+
       {/* Sub-Tabs, Keep/Hold Filter & Search Controls */}
       <div className="flex flex-col gap-3 bg-slate-900/90 p-3 rounded-2xl border border-slate-800">
         <div className="flex flex-col md:flex-row items-center justify-between gap-3">
@@ -1670,8 +1698,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     soundManager.playWarning();
+                                    if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                                      const ok = await onVerifyOwnerGoogle();
+                                      if (ok === false) return;
+                                    }
                                     onRemoveCustomer?.(cust.id);
                                     setConfirmRemoveTarget(null);
                                   }}
@@ -1692,8 +1724,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={async () => {
                                   soundManager.playTap();
+                                  if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                                    const ok = await onVerifyOwnerGoogle();
+                                    if (ok === false) return;
+                                  }
                                   onToggleCustomerOwnerStatus?.(cust.id, !isHeld);
                                 }}
                                 className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-all ${
@@ -1814,6 +1850,8 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                             className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
                               isHeldByOwner
                                 ? 'bg-rose-500/25 text-rose-300 border border-rose-500/40'
+                                : worker.isBlockedDueToUnpaidFee
+                                ? 'bg-red-500/20 text-red-300 border border-red-500/40'
                                 : worker.isIdPaused
                                 ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                                 : worker.isOnline
@@ -1823,6 +1861,8 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                           >
                             {isHeldByOwner
                               ? (language === 'hi' ? '🚫 ओनर Hold' : 'Owner Hold')
+                              : worker.isBlockedDueToUnpaidFee
+                              ? (language === 'hi' ? '🔒 फीस लॉक' : 'Fee Locked')
                               : worker.isIdPaused
                               ? '⏸️ आईडी बंद (छुट्टी)'
                               : worker.isOnline
@@ -1881,8 +1921,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                           </span>
                           {worker.isBlockedDueToUnpaidFee ? (
                             <button
-                              onClick={() => {
+                              onClick={async () => {
                                 soundManager.playTap();
+                                if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                                  const ok = await onVerifyOwnerGoogle();
+                                  if (ok === false) return;
+                                }
                                 if (onUnlockWorker) onUnlockWorker(worker.id);
                               }}
                               className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] flex items-center gap-1 shadow-sm"
@@ -1914,8 +1958,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     soundManager.playWarning();
+                                    if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                                      const ok = await onVerifyOwnerGoogle();
+                                      if (ok === false) return;
+                                    }
                                     onRemoveWorker?.(worker.id);
                                     setConfirmRemoveTarget(null);
                                   }}
@@ -1936,8 +1984,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={async () => {
                                   soundManager.playTap();
+                                  if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                                    const ok = await onVerifyOwnerGoogle();
+                                    if (ok === false) return;
+                                  }
                                   onToggleWorkerOwnerStatus?.(worker.id, !isHeldByOwner);
                                 }}
                                 className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-all ${

@@ -142,7 +142,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                         activeBooking?.id?.startsWith('BK_88') ||
                         activeBooking?.workerName?.includes('Rameshwar') ||
                         activeBooking?.workerName?.includes('Mukesh');
-  const safeActiveBooking = isMockBooking || activeBooking?.status === 'cancelled' ? null : activeBooking;
+  const safeActiveBooking =
+    isMockBooking ||
+    activeBooking?.status === 'cancelled' ||
+    (activeBooking?.customerId && activeBooking.customerId !== customer.id)
+      ? null
+      : activeBooking;
   const [isOwnerPinOpen, setIsOwnerPinOpen] = useState(false);
   const secretTapRef = useRef<{ count: number; lastTap: number }>({ count: 0, lastTap: 0 });
 
@@ -185,6 +190,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         !w.isSuspendedByOwner &&
         !w.isIdPaused &&
         !w.isBlockedDueToUnpaidFee &&
+        w.isOnline !== false &&
         w.isAadhaarVerified !== false &&
         (w.category || '').trim().toLowerCase() === cleanCat
     ).length;

@@ -504,6 +504,7 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
                 soundManager.playTap();
                 if (worker.isIdPaused && onTogglePauseId) {
                   onTogglePauseId(worker.id, false);
+                  return;
                 }
                 onToggleOnline();
               }}

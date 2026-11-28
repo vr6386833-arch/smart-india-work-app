@@ -67,7 +67,6 @@ import {
   syncUpiPaymentClaimToFirestore,
   listenToWorkers,
   listenToWorkerDoc,
-  fetchWorkersOnce,
   listenToCustomers,
   listenToCustomerDoc,
   listenToJobs,
@@ -231,7 +230,7 @@ export default function App() {
     return listenToOwnerAuthState(setOwnerAuthState);
   }, []);
 
-  const handleVerifyOwnerGoogle = React.useCallback(async () => {
+  const handleVerifyOwnerGoogle = React.useCallback(async (): Promise<boolean> => {
     const res = await signInOwnerWithGoogle();
     if (res.ok) {
       soundManager.playSuccessCoin();
@@ -241,9 +240,11 @@ export default function App() {
           : `🛡️ Owner security verified (${res.email || OWNER_ADMIN_EMAIL})`,
         'success'
       );
+      return true;
     } else {
       soundManager.playWarning();
       showToast(res.errorHi || 'Gmail verification failed.', 'warning');
+      return false;
     }
   }, [language, showToast]);
 
@@ -518,15 +519,25 @@ export default function App() {
     return INITIAL_JOBS;
   });
 
-  // Active Booking: Defaults to null for pristine live production start (no fake dummy bookings)
+  const sessionStartMsRef = React.useRef<number>(Date.now());
+
+  // Active Booking: Defaults to null for pristine live production start (no fake dummy or stale completed bookings)
   const [activeBooking, setActiveBooking] = useState<Booking | null>(() => {
     try {
       const saved = safeStorage.getItem('smart_india_active_booking_v3');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed && !isLegacyDemoBooking(parsed) && parsed.status !== 'cancelled') {
+        if (
+          parsed &&
+          !isLegacyDemoBooking(parsed) &&
+          parsed.status !== 'cancelled' &&
+          parsed.status !== 'completed'
+        ) {
           return parsed;
         }
+        safeStorage.removeItem('smart_india_active_booking_v3');
+        safeStorage.removeItem('smart_india_active_booking_v2');
+        safeStorage.removeItem('smart_india_active_booking');
       }
     } catch {}
     return null;
@@ -710,27 +721,34 @@ export default function App() {
     return () => unsubConfig();
   }, []);
 
-  const lastCustomerWorkersFetchRef = React.useRef<number>(0);
-
-  // 1. Role-scoped Workers sync (Owner/Dual = full list; Worker = own 1 doc; Customer = throttled catalog fetch)
+  // 1. Role-scoped Workers sync (Owner/Dual = full live list; Worker = own 1 doc; Customer = live catalog so Hold/Unhold reflects immediately)
   React.useEffect(() => {
     const passesCutoff = (tsMs: number) => effectiveCutoffMs <= 0 || tsMs >= effectiveCutoffMs;
     const isFullManagerView =
       isOwnerSession || activeView === 'owner' || activeView === 'admin' || activeView === 'dual';
 
-    if (isFullManagerView) {
-      return listenToWorkers((cloudWorkers) => {
-        const removedW = removedWorkerIdsRef.current;
-        const cleanCloud = (cloudWorkers || []).filter((w) => !isLegacyDemoWorker(w) && !removedW.includes(w.id));
-        setWorkers((prev) => {
-          const recentLocal = prev.filter(
-            (w) => !isLegacyDemoWorker(w) && !removedW.includes(w.id) && passesCutoff(extractRecordTimeMs(w.id))
-          );
-          const map = new Map(recentLocal.map((w) => [w.id, w]));
-          cleanCloud.forEach((w) => map.set(w.id, { ...map.get(w.id), ...w }));
-          return Array.from(map.values());
-        });
-      }, effectiveCutoffMs);
+    if (isFullManagerView || activeView === 'customer') {
+      return listenToWorkers(
+        (cloudWorkers) => {
+          const removedW = removedWorkerIdsRef.current;
+          const cleanCloud = (cloudWorkers || []).filter((w) => !isLegacyDemoWorker(w) && !removedW.includes(w.id));
+          const nowMs = Date.now();
+          setWorkers((prev) => {
+            const ultraRecentLocal = prev.filter(
+              (w) =>
+                !isLegacyDemoWorker(w) &&
+                !removedW.includes(w.id) &&
+                passesCutoff(extractRecordTimeMs(w.id)) &&
+                nowMs - extractRecordTimeMs(w.id) < 15000
+            );
+            const map = new Map(ultraRecentLocal.map((w) => [w.id, w]));
+            cleanCloud.forEach((w) => map.set(w.id, { ...map.get(w.id), ...w }));
+            return Array.from(map.values());
+          });
+        },
+        effectiveCutoffMs,
+        isFullManagerView ? 250 : 200
+      );
     }
 
     if (activeView === 'worker') {
@@ -746,32 +764,6 @@ export default function App() {
         });
       });
     }
-
-    // Customer view: one-time catalog fetch (avoids live broadcast reads across 1,000-5,000 users whenever a worker updates wallet/status)
-    const nowMs = Date.now();
-    if (nowMs - lastCustomerWorkersFetchRef.current < 180000 && workers.some((w) => w.id !== DEFAULT_STANDBY_WORKER.id)) {
-      return;
-    }
-    lastCustomerWorkersFetchRef.current = nowMs;
-    let cancelled = false;
-    void fetchWorkersOnce(effectiveCutoffMs, { maxResults: 120 }).then((cloudWorkers) => {
-      if (cancelled) return;
-      const removedW = removedWorkerIdsRef.current;
-      const cleanCloud = (cloudWorkers || []).filter((w) => !isLegacyDemoWorker(w) && !removedW.includes(w.id));
-      if (cleanCloud.length === 0) return;
-      setWorkers((prev) => {
-        const recentLocal = prev.filter(
-          (w) => !isLegacyDemoWorker(w) && !removedW.includes(w.id) && passesCutoff(extractRecordTimeMs(w.id))
-        );
-        const map = new Map(recentLocal.map((w) => [w.id, w]));
-        cleanCloud.forEach((w) => map.set(w.id, { ...map.get(w.id), ...w }));
-        return Array.from(map.values());
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveCutoffMs, activeView, isOwnerSession, activeWorkerId]);
 
   // 2. Role-scoped Customers sync (Owner/Dual = full list; Customer = own 1 doc; Worker = 0 reads)
@@ -784,11 +776,16 @@ export default function App() {
       return listenToCustomers((cloudCustomers) => {
         const removedC = removedCustomerIdsRef.current;
         const cleanCloud = (cloudCustomers || []).filter((c) => !isLegacyDemoCustomer(c) && !removedC.includes(c.id));
+        const nowMs = Date.now();
         setCustomers((prev) => {
-          const recentLocal = prev.filter(
-            (c) => !isLegacyDemoCustomer(c) && !removedC.includes(c.id) && passesCutoff(extractRecordTimeMs(c.id))
+          const ultraRecentLocal = prev.filter(
+            (c) =>
+              !isLegacyDemoCustomer(c) &&
+              !removedC.includes(c.id) &&
+              passesCutoff(extractRecordTimeMs(c.id)) &&
+              nowMs - extractRecordTimeMs(c.id) < 15000
           );
-          const map = new Map(recentLocal.map((c) => [c.id, c]));
+          const map = new Map(ultraRecentLocal.map((c) => [c.id, c]));
           cleanCloud.forEach((c) => map.set(c.id, { ...map.get(c.id), ...c }));
           return Array.from(map.values());
         });
@@ -980,9 +977,18 @@ export default function App() {
         );
       }
 
-      const visibleCandidates = activeFresh.filter(
-        (b) => !(b.status === 'completed' && dismissedCompletedIdsRef.current.includes(b.id))
-      );
+      const isHiddenCustomerCompleted = (b: Booking & { updatedAtMs?: number }) => {
+        if (b.status !== 'completed') return false;
+        if (dismissedCompletedIdsRef.current.includes(b.id)) return true;
+        const completedTs = b.updatedAtMs || b.createdAtMs || extractRecordTimeMs(b.id) || 0;
+        return completedTs < sessionStartMsRef.current - 2 * 60 * 1000;
+      };
+
+      const visibleCandidates = activeFresh.filter((b) => {
+        if (b.status === 'completed' && dismissedCompletedIdsRef.current.includes(b.id)) return false;
+        if (curView === 'customer' && isHiddenCustomerCompleted(b as Booking & { updatedAtMs?: number })) return false;
+        return true;
+      });
 
       const latest =
         curView === 'dual'
@@ -999,6 +1005,7 @@ export default function App() {
           // Preserve freshly completed booking card on Worker until dismissed (since activeOnly skips completed docs)
           if (curView === 'worker' && prev.status === 'completed' && prev.workerId === curWorkerId) return prev;
           if (curView === 'worker') return null;
+          if (curView === 'customer' && isHiddenCustomerCompleted(prev as Booking & { updatedAtMs?: number })) return null;
           const prevInCloud = sorted.find((b) => b.id === prev.id);
           if (prevInCloud && prevInCloud.status === 'cancelled') return null;
           if (allCloud.length > 0 && !activeFresh.some((b) => b.id === prev.id)) return null;
@@ -1544,6 +1551,7 @@ export default function App() {
         !w.isSuspendedByOwner &&
         !w.isIdPaused &&
         !w.isBlockedDueToUnpaidFee &&
+        w.isOnline !== false &&
         w.isAadhaarVerified !== false
     );
     if (!categoryId) return verifiedPool;
@@ -1995,6 +2003,16 @@ export default function App() {
       );
       return;
     }
+    if (activeWorker.isBlockedDueToUnpaidFee) {
+      soundManager.playWarning();
+      showToast(
+        language === 'hi'
+          ? '🔒 आपकी ID पर ₹10 बकाया ऐप फीस के कारण लॉक है — पहले फीस जमा करें तभी काम स्वीकार होगा।'
+          : '🔒 Your Worker ID is locked due to unpaid ₹10 app fee — clear dues to accept leads.',
+        'warning'
+      );
+      return;
+    }
     if (activeWorker.id === DEFAULT_STANDBY_WORKER.id) {
       soundManager.playWarning();
       showToast(
@@ -2143,6 +2161,16 @@ export default function App() {
       );
       return;
     }
+    if (activeWorker.isBlockedDueToUnpaidFee) {
+      soundManager.playWarning();
+      showToast(
+        language === 'hi'
+          ? '🔒 आपकी ID पर ₹10 बकाया ऐप फीस के कारण लॉक है — पहले फीस जमा करें तभी काम स्वीकार होगा।'
+          : '🔒 Your Worker ID is locked due to unpaid ₹10 app fee — clear dues to accept jobs.',
+        'warning'
+      );
+      return;
+    }
     if (activeWorker.id === DEFAULT_STANDBY_WORKER.id) {
       soundManager.playWarning();
       showToast(
@@ -2246,30 +2274,41 @@ export default function App() {
   // 4. Worker Toggles Duty Online/Offline
   const handleToggleOnline = (workerId?: string) => {
     const targetId = workerId || activeWorkerId;
-    setWorkers((prev) =>
-      prev.map((w) => {
-        if (w.id === targetId || (!workerId && w.id === prev[0]?.id)) {
-          if (w.isSuspendedByOwner) {
-            soundManager.playWarning();
-            showToast(
-              language === 'hi'
-                ? '⚠️ ओनर द्वारा आपकी ID रोकी गई है — केवल ओनर ही इसे चालू कर सकते हैं।'
-                : '⚠️ Held by Owner — only the Owner can reactivate this ID.',
-              'warning'
-            );
-            return w;
-          }
-          const updated: WorkerProfile = {
-            ...w,
-            isOnline: !w.isOnline,
-            isIdPaused: !w.isOnline ? false : w.isIdPaused,
-          };
-          syncWorkerToFirestore(updated);
-          return updated;
-        }
-        return w;
-      })
-    );
+    if (!targetId || targetId === DEFAULT_STANDBY_WORKER.id) {
+      soundManager.playWarning();
+      showToast(
+        language === 'hi'
+          ? 'ड्यूटी ऑनलाइन करने से पहले अपनी कारीगर (Worker) ID बनाएं।'
+          : 'Please create your Worker ID first before going online.',
+        'warning'
+      );
+      setIsGlobalAddWorkerOpen(true);
+      return;
+    }
+    const target = workers.find((w) => w.id === targetId);
+    if (!target) return;
+    if (target.isSuspendedByOwner) {
+      soundManager.playWarning();
+      showToast(
+        language === 'hi'
+          ? '⚠️ ओनर द्वारा आपकी ID रोकी गई है — केवल ओनर ही इसे चालू कर सकते हैं।'
+          : '⚠️ Held by Owner — only the Owner can reactivate this ID.',
+        'warning'
+      );
+      return;
+    }
+    const updated: WorkerProfile = {
+      ...target,
+      isOnline: !target.isOnline,
+      isIdPaused: !target.isOnline ? false : target.isIdPaused,
+    };
+    setWorkers((prev) => prev.map((w) => (w.id === targetId ? updated : w)));
+    void syncWorkerToFirestore(updated).then((res) => {
+      if (!res.ok) {
+        setWorkers((prev) => prev.map((w) => (w.id === targetId ? target : w)));
+        handleFirestoreWriteOutcome(res, 'ड्यूटी स्टेटस अपडेट', 'update online status');
+      }
+    });
   };
 
   // 4b. Worker Pauses or Resumes ID voluntarily (काम का मन न होने पर आईडी बंद करना)
@@ -2279,35 +2318,35 @@ export default function App() {
     reason?: string,
     pauseUntil?: string
   ) => {
-    setWorkers((prev) =>
-      prev.map((w) => {
-        if (w.id === workerId) {
-          if (!isPaused && w.isSuspendedByOwner) {
-            soundManager.playWarning();
-            showToast(
-              language === 'hi'
-                ? '⚠️ ओनर द्वारा आपकी ID रोकी गई है — केवल ओनर ही इसे चालू कर सकते हैं।'
-                : '⚠️ Held by Owner — only the Owner can reactivate this ID.',
-              'warning'
-            );
-            return w;
-          }
-          const updated: WorkerProfile = {
-            ...w,
-            isIdPaused: isPaused,
-            idPausedReason: isPaused ? (reason || 'आज काम करने का मन नहीं है (Taking a break)') : undefined,
-            idPausedAt: isPaused
-              ? new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
-              : undefined,
-            idPausedUntil: isPaused ? (pauseUntil || 'जब तक खुद चालू न करें') : undefined,
-            isOnline: isPaused ? false : true,
-          };
-          syncWorkerToFirestore(updated);
-          return updated;
-        }
-        return w;
-      })
-    );
+    const target = workers.find((w) => w.id === workerId);
+    if (!target) return;
+    if (!isPaused && target.isSuspendedByOwner) {
+      soundManager.playWarning();
+      showToast(
+        language === 'hi'
+          ? '⚠️ ओनर द्वारा आपकी ID रोकी गई है — केवल ओनर ही इसे चालू कर सकते हैं।'
+          : '⚠️ Held by Owner — only the Owner can reactivate this ID.',
+        'warning'
+      );
+      return;
+    }
+    const updated: WorkerProfile = {
+      ...target,
+      isIdPaused: isPaused,
+      idPausedReason: isPaused ? (reason || 'आज काम करने का मन नहीं है (Taking a break)') : undefined,
+      idPausedAt: isPaused
+        ? new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+        : undefined,
+      idPausedUntil: isPaused ? (pauseUntil || 'जब तक खुद चालू न करें') : undefined,
+      isOnline: isPaused ? false : true,
+    };
+    setWorkers((prev) => prev.map((w) => (w.id === workerId ? updated : w)));
+    void syncWorkerToFirestore(updated).then((res) => {
+      if (!res.ok) {
+        setWorkers((prev) => prev.map((w) => (w.id === workerId ? target : w)));
+        handleFirestoreWriteOutcome(res, isPaused ? 'आईडी ब्रेक' : 'आईडी चालू', isPaused ? 'pause worker ID' : 'resume worker ID');
+      }
+    });
     if (isPaused) {
       soundManager.playTap();
     } else {
@@ -2605,59 +2644,72 @@ export default function App() {
   };
 
   // 7d. Admin Manual Unlock Worker
-  const handleUnlockWorkerByAdmin = (workerId: string) => {
-    setWorkers((prev) =>
-      prev.map((w) => {
-        if (w.id === workerId) {
-          const updated: WorkerProfile = {
-            ...w,
-            isBlockedDueToUnpaidFee: false,
-            unpaidFeeAmount: 0,
-            unpaidFeeReason: undefined,
-            unpaidCustomerName: undefined,
-            unpaidBookingId: undefined,
-          };
-          syncWorkerToFirestore(updated);
-          return updated;
-        }
-        return w;
-      })
-    );
+  const handleUnlockWorkerByAdmin = async (workerId: string) => {
+    const target = workers.find((w) => w.id === workerId);
+    if (!target) return;
+    const updated: WorkerProfile = {
+      ...target,
+      isBlockedDueToUnpaidFee: false,
+      unpaidFeeAmount: 0,
+      unpaidFeeReason: undefined,
+      unpaidCustomerName: undefined,
+      unpaidBookingId: undefined,
+    };
+    setWorkers((prev) => prev.map((w) => (w.id === workerId ? updated : w)));
+    const res = await syncWorkerToFirestore(updated);
+    if (!res.ok) {
+      setWorkers((prev) => prev.map((w) => (w.id === workerId ? target : w)));
+      handleFirestoreWriteOutcome(res, 'फीस अनलॉक', 'unlock worker fee');
+      return;
+    }
     soundManager.playSuccessCoin();
+    showToast(
+      language === 'hi'
+        ? `🔓 कारीगर "${target.name}" का फीस लॉक खोल दिया गया।`
+        : `🔓 Worker "${target.name}" fee lock cleared.`,
+      'success'
+    );
   };
 
   // 7d-2. Owner Member Control: Keep Active / Put on Hold / Remove Permanently (Workers & Customers)
-  const handleToggleWorkerOwnerStatus = (workerId: string, suspend: boolean) => {
+  const handleToggleWorkerOwnerStatus = async (workerId: string, suspend: boolean) => {
     const target = workers.find((w) => w.id === workerId);
-    setWorkers((prev) =>
-      prev.map((w) => {
-        if (w.id === workerId) {
-          const updated: WorkerProfile = {
-            ...w,
-            isSuspendedByOwner: suspend,
-            isOnline: suspend ? false : true,
-            ownerDecisionAtMs: Date.now(),
-          };
-          syncWorkerToFirestore(updated);
-          return updated;
-        }
-        return w;
-      })
-    );
+    if (!target) return;
+    const updated: WorkerProfile = {
+      ...target,
+      isSuspendedByOwner: suspend,
+      isOnline: suspend ? false : true,
+      ...(suspend
+        ? {}
+        : {
+            isIdPaused: false,
+            idPausedReason: undefined,
+            idPausedAt: undefined,
+            idPausedUntil: undefined,
+          }),
+      ownerDecisionAtMs: Date.now(),
+    };
+    setWorkers((prev) => prev.map((w) => (w.id === workerId ? updated : w)));
+    const res = await syncWorkerToFirestore(updated);
+    if (!res.ok) {
+      setWorkers((prev) => prev.map((w) => (w.id === workerId ? target : w)));
+      handleFirestoreWriteOutcome(res, suspend ? 'कारीगर होल्ड' : 'कारीगर अनहोल्ड', suspend ? 'hold worker' : 'unhold worker');
+      return;
+    }
     if (suspend) {
       soundManager.playWarning();
       showToast(
         language === 'hi'
-          ? `⏸ कारीगर "${target?.name || ''}" को अस्थायी रूप से रोका (Hold) गया।`
-          : `⏸ Worker "${target?.name || ''}" placed on Hold.`,
+          ? `⏸ कारीगर "${target.name}" को अस्थायी रूप से रोका (Hold) गया।`
+          : `⏸ Worker "${target.name}" placed on Hold.`,
         'info'
       );
     } else {
       soundManager.playSuccessCoin();
       showToast(
         language === 'hi'
-          ? `✓ कारीगर "${target?.name || ''}" को ऐप में सक्रिय रखा गया!`
-          : `✓ Worker "${target?.name || ''}" is active & kept in app!`,
+          ? `✓ कारीगर "${target.name}" अब अनहोल्ड होकर ग्राहक ऐप में लाइव दिख रहे हैं!`
+          : `✓ Worker "${target.name}" is unheld & live in Customer App!`,
         'success'
       );
     }
@@ -2690,7 +2742,7 @@ export default function App() {
       safeStorage.removeItem('smart_india_active_worker_id_v4');
     }
     if (activeBooking && activeBooking.workerId === workerId && activeBooking.status !== 'completed') {
-      syncBookingToFirestore({ ...activeBooking, status: 'cancelled', updatedAtMs: Date.now() });
+      void cancelBookingInFirestore(activeBooking.id, 'owner');
       setActiveBooking(null);
     }
 
@@ -2703,37 +2755,36 @@ export default function App() {
     );
   };
 
-  const handleToggleCustomerOwnerStatus = (customerId: string, suspend: boolean) => {
+  const handleToggleCustomerOwnerStatus = async (customerId: string, suspend: boolean) => {
     const target = customers.find((c) => c.id === customerId);
-    setCustomers((prev) =>
-      prev.map((c) => {
-        if (c.id === customerId) {
-          const updated: CustomerProfile = {
-            ...c,
-            isSuspendedByOwner: suspend,
-            status: suspend ? 'suspended' : 'active',
-            ownerDecisionAtMs: Date.now(),
-          };
-          syncCustomerToFirestore(updated);
-          return updated;
-        }
-        return c;
-      })
-    );
+    if (!target) return;
+    const updated: CustomerProfile = {
+      ...target,
+      isSuspendedByOwner: suspend,
+      status: suspend ? 'suspended' : 'active',
+      ownerDecisionAtMs: Date.now(),
+    };
+    setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
+    const res = await syncCustomerToFirestore(updated);
+    if (!res.ok) {
+      setCustomers((prev) => prev.map((c) => (c.id === customerId ? target : c)));
+      handleFirestoreWriteOutcome(res, suspend ? 'ग्राहक होल्ड' : 'ग्राहक अनहोल्ड', suspend ? 'hold customer' : 'unhold customer');
+      return;
+    }
     if (suspend) {
       soundManager.playWarning();
       showToast(
         language === 'hi'
-          ? `⏸ ग्राहक "${target?.name || ''}" को अस्थायी रूप से रोका (Hold) गया।`
-          : `⏸ Customer "${target?.name || ''}" placed on Hold.`,
+          ? `⏸ ग्राहक "${target.name}" को अस्थायी रूप से रोका (Hold) गया।`
+          : `⏸ Customer "${target.name}" placed on Hold.`,
         'info'
       );
     } else {
       soundManager.playSuccessCoin();
       showToast(
         language === 'hi'
-          ? `✓ ग्राहक "${target?.name || ''}" को ऐप में सक्रिय रखा गया!`
-          : `✓ Customer "${target?.name || ''}" is active & kept in app!`,
+          ? `✓ ग्राहक "${target.name}" को अनहोल्ड करके ऐप में सक्रिय कर दिया गया!`
+          : `✓ Customer "${target.name}" is unheld & active in app!`,
         'success'
       );
     }
@@ -2766,7 +2817,7 @@ export default function App() {
       safeStorage.removeItem('smart_india_active_customer_id_v4');
     }
     if (activeBooking && activeBooking.customerId === customerId && activeBooking.status !== 'completed') {
-      syncBookingToFirestore({ ...activeBooking, status: 'cancelled', updatedAtMs: Date.now() });
+      void cancelBookingInFirestore(activeBooking.id, 'owner');
       setActiveBooking(null);
     }
 
@@ -2827,6 +2878,7 @@ export default function App() {
     const leadFee = appOwnerConfig.perJobFeeRupees || 10;
     const isLeadFeeSettled = activeBooking.meetingFeePaid || false;
     const pendingDueToAdd = isLeadFeeSettled ? 0 : leadFee;
+    const assignedWorker = workers.find((w) => w.id === activeBooking.workerId) || activeWorker;
 
     const completedBooking: Booking = {
       ...activeBooking,
@@ -2838,15 +2890,20 @@ export default function App() {
       platformCommissionRate: 0, // 0% commission (no 10% deduction!)
       platformCommissionAmount: isLeadFeeSettled ? 0 : leadFee,
       commissionPaymentStatus: isLeadFeeSettled ? 'paid_wallet' : 'pending',
+      updatedAtMs: Date.now(),
     };
     setActiveBooking(completedBooking);
-    syncBookingToFirestore(completedBooking);
+    void syncBookingToFirestore(completedBooking).then((res) => {
+      if (!res.ok) {
+        handleFirestoreWriteOutcome(res, 'काम पूर्ण अपडेट', 'complete booking');
+      }
+    });
 
     // Automatically save completed job into Worker Data Save System
     try {
       const savedRecord = StorageService.createRecordFromBooking(
         activeBooking,
-        activeWorker,
+        assignedWorker,
         finalAmt,
         method,
         txnId,
@@ -2857,20 +2914,22 @@ export default function App() {
       console.error('Failed to auto-save work record', e);
     }
 
-    setWorkers((prev) =>
-      prev.map((w) => {
-        if (w.id === activeWorker.id) {
-          const updated: WorkerProfile = {
-            ...w,
-            completedJobsCount: w.completedJobsCount + 1,
-            pendingCommissionDues: (w.pendingCommissionDues || 0) + pendingDueToAdd,
-          };
-          syncWorkerToFirestore(updated);
-          return updated;
-        }
-        return w;
-      })
-    );
+    if (assignedWorker.id !== DEFAULT_STANDBY_WORKER.id) {
+      setWorkers((prev) =>
+        prev.map((w) => {
+          if (w.id === assignedWorker.id) {
+            const updated: WorkerProfile = {
+              ...w,
+              completedJobsCount: (w.completedJobsCount || 0) + 1,
+              pendingCommissionDues: (w.pendingCommissionDues || 0) + pendingDueToAdd,
+            };
+            syncWorkerToFirestore(updated);
+            return updated;
+          }
+          return w;
+        })
+      );
+    }
   };
 
   // 8B. Worker Pays Commission to Smart India Work App Owner
@@ -3637,6 +3696,7 @@ export default function App() {
   // 17. Switch Active Customer
   const handleSelectCustomer = (customerId: string) => {
     setActiveCustomerId(customerId);
+    setActiveBooking((prev) => (prev && prev.customerId !== customerId ? null : prev));
     try {
       safeStorage.setItem('smart_india_active_customer_id_v4', customerId);
     } catch {}
@@ -3736,6 +3796,9 @@ export default function App() {
   // 20. Switch Active Worker
   const handleSelectWorker = (workerId: string) => {
     setActiveWorkerId(workerId);
+    setActiveBooking((prev) =>
+      prev && prev.workerId !== workerId && prev.workerId !== 'OPEN_BROADCAST' ? null : prev
+    );
     try {
       safeStorage.setItem('smart_india_active_worker_id_v4', workerId);
     } catch {}

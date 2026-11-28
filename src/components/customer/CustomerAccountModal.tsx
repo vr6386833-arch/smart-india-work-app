@@ -232,7 +232,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
           </div>
 
           {/* Active Booking Manager (Instant Fix for Stale/Old Booking) */}
-          {activeBooking && (
+          {activeBooking && activeBooking.status !== 'cancelled' && activeBooking.status !== 'completed' && (
             <div className="bg-amber-950/40 border border-amber-500/40 rounded-2xl p-3.5 space-y-2.5 shadow-md">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -255,7 +255,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                     {activeBooking.serviceCategory} • OTP: <strong className="text-amber-400 font-mono">{activeBooking.arrivalOtp}</strong>
                   </p>
                   <p className="text-[10px] text-emerald-400 font-semibold mt-0.5">
-                    स्थिति: {activeBooking.status === 'completed' ? 'पूर्ण' : activeBooking.status === 'in_progress' ? 'काम चालू है' : 'कारीगर रवाना'}
+                    स्थिति: {activeBooking.status === 'in_progress' ? 'काम चालू है' : activeBooking.status === 'searching' ? 'कारीगर खोजा जा रहा है' : 'कारीगर रवाना'}
                   </p>
                 </div>
 
@@ -265,18 +265,20 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
               </div>
 
               {/* Direct Booking Actions */}
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundManager.playSuccess();
-                    onCompleteActiveBooking?.();
-                  }}
-                  className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] flex items-center justify-center gap-1 shadow-sm transition-all"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{language === 'hi' ? 'काम पूर्ण व बिल' : 'Complete & Bill'}</span>
-                </button>
+              <div className={`grid gap-2 pt-1 ${activeBooking.status !== 'searching' && activeBooking.status !== 'requested' ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                {activeBooking.status !== 'searching' && activeBooking.status !== 'requested' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playSuccess();
+                      onCompleteActiveBooking?.();
+                    }}
+                    className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] flex items-center justify-center gap-1 shadow-sm transition-all"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{language === 'hi' ? 'काम पूर्ण व बिल' : 'Complete & Bill'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
