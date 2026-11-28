@@ -27,8 +27,7 @@ import {
   Auth,
   GoogleAuthProvider,
   signInWithPopup,
-  signInWithRedirect,
-  getRedirectResult,
+  signInWithCredential,
   onAuthStateChanged,
   signOut,
 } from 'firebase/auth';
@@ -329,34 +328,51 @@ export async function signInCustomerWithGoogle() {
   return cred.user;
 }
 
-export async function resolveOwnerRedirectSignIn(): Promise<{ ok: boolean; email?: string; errorHi?: string } | null> {
-  if (!auth) return null;
+export type OwnerSignInResult = {
+  ok: boolean;
+  email?: string;
+  popupBlocked?: boolean;
+  inIframe?: boolean;
+  errorHi?: string;
+};
+
+async function validateAndFinalizeOwnerUser(user: { email?: string | null; emailVerified?: boolean } | null): Promise<OwnerSignInResult> {
+  if (!user) {
+    return { ok: false, errorHi: 'Gmail वेरिफिकेशन पूरा नहीं हो सका।' };
+  }
+  const signedEmail = (user.email || '').toLowerCase();
+  if (signedEmail !== OWNER_ADMIN_EMAIL || !user.emailVerified) {
+    if (auth) await signOut(auth).catch(() => {});
+    return {
+      ok: false,
+      email: user.email || undefined,
+      errorHi: `केवल ओनर Gmail (${OWNER_ADMIN_EMAIL}) से ही लॉगिन मान्य है। आपने ${user.email || 'गलत ईमेल'} चुना है।`,
+    };
+  }
+  return { ok: true, email: user.email || OWNER_ADMIN_EMAIL };
+}
+
+export async function signInOwnerWithGoogleIdToken(idToken: string): Promise<OwnerSignInResult> {
+  if (!auth) return { ok: false, errorHi: 'Firebase Auth उपलब्ध नहीं है।' };
   try {
-    const result = await getRedirectResult(auth);
-    if (!result?.user) return null;
-    const signedEmail = (result.user.email || '').toLowerCase();
-    if (signedEmail !== OWNER_ADMIN_EMAIL || !result.user.emailVerified) {
-      await signOut(auth).catch(() => {});
-      return {
-        ok: false,
-        email: result.user.email || undefined,
-        errorHi: `केवल ओनर Gmail (${OWNER_ADMIN_EMAIL}) से ही लॉगिन मान्य है। आपने ${result.user.email || 'गलत ईमेल'} चुना है।`,
-      };
-    }
-    return { ok: true, email: result.user.email || OWNER_ADMIN_EMAIL };
+    const credential = GoogleAuthProvider.credential(idToken);
+    const cred = await signInWithCredential(auth, credential);
+    return validateAndFinalizeOwnerUser(cred.user);
   } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    if (code && code !== 'auth/no-auth-event') {
-      return {
-        ok: false,
-        errorHi: err instanceof Error ? err.message : 'Gmail वेरिफिकेशन विफल रहा।',
-      };
-    }
-    return null;
+    return {
+      ok: false,
+      errorHi: err instanceof Error ? err.message : 'Google टोकन वेरिफिकेशन विफल रहा।',
+    };
   }
 }
 
-export async function signInOwnerWithGoogle(): Promise<{ ok: boolean; email?: string; redirected?: boolean; errorHi?: string }> {
+export function getOwnerOAuthClientId(): string {
+  return typeof firebaseConfigJson.oAuthClientId === 'string'
+    ? firebaseConfigJson.oAuthClientId.trim()
+    : '';
+}
+
+export async function signInOwnerWithGoogle(): Promise<OwnerSignInResult> {
   if (!auth) return { ok: false, errorHi: 'Firebase Auth उपलब्ध नहीं है।' };
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({
@@ -366,39 +382,24 @@ export async function signInOwnerWithGoogle(): Promise<{ ok: boolean; email?: st
   const inIframe = typeof window !== 'undefined' && window.self !== window.top;
   try {
     const cred = await signInWithPopup(auth, provider);
-    const signedEmail = (cred.user.email || '').toLowerCase();
-    if (signedEmail !== OWNER_ADMIN_EMAIL || !cred.user.emailVerified) {
-      await signOut(auth).catch(() => {});
-      return {
-        ok: false,
-        email: cred.user.email || undefined,
-        errorHi: `केवल ओनर Gmail (${OWNER_ADMIN_EMAIL}) से ही लॉगिन मान्य है। आपने ${cred.user.email || 'गलत ईमेल'} चुना है।`,
-      };
-    }
-    return { ok: true, email: cred.user.email || OWNER_ADMIN_EMAIL };
+    return validateAndFinalizeOwnerUser(cred.user);
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/popup-closed-by-user') {
-      return { ok: false, errorHi: 'Gmail वेरिफिकेशन बीच में रद्द किया गया।' };
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return { ok: false, errorHi: 'Gmail वेरिफिकेशन बीच में रद्द किया गया — दोबारा टैप करके vr6386833@gmail.com चुनें।' };
     }
     if (
-      !inIframe &&
-      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      code === 'auth/unauthorized-domain' ||
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
     ) {
-      try {
-        await signInWithRedirect(auth, provider);
-        return { ok: false, redirected: true };
-      } catch (redirErr) {
-        return {
-          ok: false,
-          errorHi: redirErr instanceof Error ? redirErr.message : 'Gmail रीडायरेक्ट विफल रहा।',
-        };
-      }
-    }
-    if (code === 'auth/unauthorized-domain' || code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
       return {
         ok: false,
-        errorHi: `इस प्रीव्यू/ऐप विंडो में पॉपअप ब्लॉक है — ऊपर "🌐 Chrome में खोलें" बटन से ब्राउज़र में खोलकर ${OWNER_ADMIN_EMAIL} से वेरिफाई करें।`,
+        popupBlocked: true,
+        inIframe,
+        errorHi: inIframe
+          ? `इस प्रीव्यू विंडो में पॉपअप ब्लॉक है — "Chrome में खोलें" बटन से ब्राउज़र में खोलकर ${OWNER_ADMIN_EMAIL} से वेरिफाई करें।`
+          : `ब्राउज़र ने पॉपअप रोक दिया — ऊपर "Sign in with Google" बटन से लॉगिन करें या Chrome में Pop-ups Allow करें।`,
       };
     }
     return {

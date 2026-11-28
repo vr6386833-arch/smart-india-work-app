@@ -88,7 +88,7 @@ import {
   purgeAllFirestoreData,
   listenToOwnerAuthState,
   signInOwnerWithGoogle,
-  resolveOwnerRedirectSignIn,
+  signInOwnerWithGoogleIdToken,
   OWNER_ADMIN_EMAIL
 } from './services/firebase';
 import type { SendMessageOptions } from './components/customer/ChatCallModal';
@@ -233,29 +233,29 @@ export default function App() {
 
   React.useEffect(() => {
     const unsub = listenToOwnerAuthState(setOwnerAuthState);
-    void resolveOwnerRedirectSignIn().then((res) => {
-      if (!res) return;
-      if (res.ok) {
-        soundManager.playSuccessCoin();
-        showToast(
-          language === 'hi'
-            ? `🛡️ ओनर सुरक्षा लॉक खुल गया (${res.email || OWNER_ADMIN_EMAIL})`
-            : `🛡️ Owner security verified (${res.email || OWNER_ADMIN_EMAIL})`,
-          'success'
-        );
-      } else if (res.errorHi) {
-        soundManager.playWarning();
-        showToast(res.errorHi, 'warning');
-      }
-    });
     return unsub;
-  }, [language, showToast]);
+  }, []);
 
   const handleVerifyOwnerGoogle = React.useCallback(async (): Promise<boolean> => {
     const res = await signInOwnerWithGoogle();
-    if (res.redirected) {
+    if (res.ok) {
+      soundManager.playSuccessCoin();
+      showToast(
+        language === 'hi'
+          ? `🛡️ ओनर सुरक्षा लॉक खुल गया (${res.email || OWNER_ADMIN_EMAIL})`
+          : `🛡️ Owner security verified (${res.email || OWNER_ADMIN_EMAIL})`,
+        'success'
+      );
+      return true;
+    } else {
+      soundManager.playWarning();
+      showToast(res.errorHi || 'Gmail verification failed.', 'warning');
       return false;
     }
+  }, [language, showToast]);
+
+  const handleVerifyOwnerGoogleIdToken = React.useCallback(async (idToken: string): Promise<boolean> => {
+    const res = await signInOwnerWithGoogleIdToken(idToken);
     if (res.ok) {
       soundManager.playSuccessCoin();
       showToast(
@@ -4172,7 +4172,7 @@ export default function App() {
 
       {/* Global Incoming Cross-Device Call Alert Overlay */}
       {incomingRingingCall && !answeredCallSession && (
-        <div className="fixed inset-x-3 top-4 z-[130] max-w-md mx-auto p-3.5 rounded-3xl bg-slate-950/95 backdrop-blur-md border-2 border-emerald-500 shadow-2xl shadow-emerald-950/60 flex items-center justify-between gap-3 animate-in slide-in-from-top duration-300">
+        <div className="fixed inset-x-3 top-14 sm:top-6 z-[130] max-w-md mx-auto p-3.5 rounded-3xl bg-slate-950/95 backdrop-blur-md border-2 border-emerald-500 shadow-2xl shadow-emerald-950/60 flex items-center justify-between gap-3 animate-in slide-in-from-top duration-300">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-500/50 text-emerald-400 flex items-center justify-center shrink-0 animate-pulse">
               <PhoneIncoming className="w-5 h-5" />
@@ -4222,7 +4222,15 @@ export default function App() {
 
       {/* Global In-App Toast Notification (replaces native browser alert for Android WebView compatibility) */}
       {appToast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] w-[92%] max-w-md px-4 py-3 rounded-2xl border shadow-2xl flex items-start justify-between gap-3 bg-slate-900/95 backdrop-blur-md border-amber-500/50 text-amber-200 text-xs font-semibold">
+        <div
+          className={`fixed top-14 sm:top-6 left-1/2 -translate-x-1/2 z-[120] w-[92%] max-w-md px-4 py-3 rounded-2xl border shadow-2xl flex items-start justify-between gap-3 bg-slate-900/95 backdrop-blur-md text-xs font-semibold ${
+            appToast.type === 'success'
+              ? 'border-emerald-500/60 text-emerald-200'
+              : appToast.type === 'info'
+                ? 'border-sky-500/50 text-sky-200'
+                : 'border-amber-500/50 text-amber-200'
+          }`}
+        >
           <span className="leading-relaxed">{appToast.message}</span>
           <button
             type="button"
@@ -4647,6 +4655,7 @@ export default function App() {
                 ownerAuthVerified={ownerAuthState.verified}
                 ownerAuthEmail={ownerAuthState.email}
                 onVerifyOwnerGoogle={handleVerifyOwnerGoogle}
+                onVerifyOwnerGoogleIdToken={handleVerifyOwnerGoogleIdToken}
                 onResetAllData={() => {
                   handleResetData();
                   setIncomingBookingAlert(null);

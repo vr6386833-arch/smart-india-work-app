@@ -64,6 +64,7 @@ import {
 import { soundManager } from '../../services/soundEffects';
 import { safeStorage } from '../../services/safeStorage';
 import { SecurityShieldService } from '../../services/securityShieldService';
+import { getOwnerOAuthClientId } from '../../services/firebase';
 import { compressQrImageFile } from '../../utils/qrImageHelper';
 import { PhoneFrame } from '../common/PhoneFrame';
 
@@ -99,6 +100,7 @@ interface OwnerAppProps {
   ownerAuthVerified?: boolean;
   ownerAuthEmail?: string | null;
   onVerifyOwnerGoogle?: () => Promise<boolean | void>;
+  onVerifyOwnerGoogleIdToken?: (idToken: string) => Promise<boolean | void>;
   supportTickets?: SupportTicket[];
   onUpdateSupportTicket?: (ticketId: string, replyText: string, nextStatus?: SupportTicket['status']) => void;
 }
@@ -128,6 +130,7 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
   ownerAuthVerified = false,
   ownerAuthEmail = null,
   onVerifyOwnerGoogle,
+  onVerifyOwnerGoogleIdToken,
   supportTickets = [],
   onUpdateSupportTicket,
 }) => {
@@ -199,6 +202,88 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
   const [bankStatusMsg, setBankStatusMsg] = useState<string | null>(null);
   const [isUploadingQr, setIsUploadingQr] = useState(false);
   const qrFileInputRef = useRef<HTMLInputElement | null>(null);
+  const gisButtonRef = useRef<HTMLDivElement | null>(null);
+  const isInsidePreviewIframe = typeof window !== 'undefined' && window.self !== window.top;
+
+  useEffect(() => {
+    if (ownerAuthVerified || isInsidePreviewIframe || !onVerifyOwnerGoogleIdToken) return;
+    const clientId = getOwnerOAuthClientId();
+    if (!clientId || typeof window === 'undefined' || !gisButtonRef.current) return;
+
+    let cancelled = false;
+    type GoogleGisApi = {
+      accounts?: {
+        id?: {
+          initialize: (cfg: {
+            client_id: string;
+            callback: (resp: { credential?: string }) => void;
+            auto_select?: boolean;
+            use_fedcm_for_prompt?: boolean;
+          }) => void;
+          renderButton: (
+            el: HTMLElement,
+            opts: { theme?: string; size?: string; text?: string; shape?: string; width?: number }
+          ) => void;
+        };
+      };
+    };
+
+    const initButton = () => {
+      if (cancelled || !gisButtonRef.current) return;
+      const g = (window as unknown as { google?: GoogleGisApi }).google;
+      if (!g?.accounts?.id) return;
+      try {
+        g.accounts.id.initialize({
+          client_id: clientId,
+          callback: (resp) => {
+            if (resp?.credential) {
+              void onVerifyOwnerGoogleIdToken(resp.credential);
+            }
+          },
+          auto_select: false,
+          use_fedcm_for_prompt: true,
+        });
+        gisButtonRef.current.innerHTML = '';
+        g.accounts.id.renderButton(gisButtonRef.current, {
+          theme: 'outline',
+          size: 'medium',
+          text: 'signin_with',
+          shape: 'pill',
+        });
+      } catch {
+        // Fallback silently to standard SignInWithPopup button
+      }
+    };
+
+    const existingG = (window as unknown as { google?: GoogleGisApi }).google;
+    if (existingG?.accounts?.id) {
+      initButton();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const existingScript = document.querySelector<HTMLScriptElement>('script[data-google-gsi="true"]');
+    if (existingScript) {
+      existingScript.addEventListener('load', initButton);
+      return () => {
+        cancelled = true;
+        existingScript.removeEventListener('load', initButton);
+      };
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.dataset.googleGsi = 'true';
+    script.onload = initButton;
+    document.head.appendChild(script);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerAuthVerified, isInsidePreviewIframe, onVerifyOwnerGoogleIdToken]);
 
   useEffect(() => {
     setTempBankConfig({
@@ -1404,16 +1489,30 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                 : 'Database security rules require verified Owner Gmail before member state updates save to cloud.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              soundManager.playTap();
-              void onVerifyOwnerGoogle();
-            }}
-            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shrink-0 shadow-md"
-          >
-            {language === 'hi' ? '🛡️ Gmail से ओनर वेरिफाई करें' : '🛡️ Verify Owner Gmail'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playTap();
+                void onVerifyOwnerGoogle();
+              }}
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shrink-0 shadow-md"
+            >
+              {language === 'hi' ? '🛡️ Gmail से ओनर वेरिफाई करें' : '🛡️ Verify Owner Gmail'}
+            </button>
+            {isInsidePreviewIframe && (
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '/'}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => soundManager.playTap()}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 font-bold text-xs whitespace-nowrap flex items-center gap-1 transition-all"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'Chrome में खोलें' : 'Open in Chrome'}</span>
+              </a>
+            )}
+          </div>
         </div>
       )}
 
@@ -2532,12 +2631,26 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                 ? '👑 शिकायत का स्टेटस "जांच जारी / हल हुआ" अपडेट करने के लिए कृपया अपनी ओनर Google ID (vr6386833@gmail.com) वेरीफाई रखें।'
                 : '👑 Please keep your Owner Google account verified to update complaint status and reply.'}
             </div>
-            <button
-              onClick={() => void onVerifyOwnerGoogle()}
-              className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-black shrink-0 hover:bg-amber-400"
-            >
-              {language === 'hi' ? 'Google से ओनर वेरीफाई करें' : 'Verify Owner Google'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                onClick={() => void onVerifyOwnerGoogle()}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-black shrink-0 hover:bg-amber-400"
+              >
+                {language === 'hi' ? 'Google से ओनर वेरीफाई करें' : 'Verify Owner Google'}
+              </button>
+              {isInsidePreviewIframe && (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '/'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => soundManager.playTap()}
+                  className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 font-bold text-xs whitespace-nowrap flex items-center gap-1 transition-all"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{language === 'hi' ? 'Chrome में खोलें' : 'Open in Chrome'}</span>
+                </a>
+              )}
+            </div>
           </div>
         )}
 
@@ -3648,16 +3761,21 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
               >
                 {language === 'hi' ? 'Gmail से ओनर वेरिफाई करें' : 'Verify Owner Gmail'}
               </button>
-              <a
-                href={typeof window !== 'undefined' ? window.location.href : '/'}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => soundManager.playTap()}
-                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 font-bold text-xs whitespace-nowrap flex items-center gap-1 transition-all"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{language === 'hi' ? 'Chrome में खोलें' : 'Open in Chrome'}</span>
-              </a>
+              {!isInsidePreviewIframe && (
+                <div ref={gisButtonRef} className="min-h-[32px] flex items-center" />
+              )}
+              {isInsidePreviewIframe && (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '/'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => soundManager.playTap()}
+                  className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 font-bold text-xs whitespace-nowrap flex items-center gap-1 transition-all"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{language === 'hi' ? 'Chrome में खोलें' : 'Open in Chrome'}</span>
+                </a>
+              )}
             </div>
           )}
         </div>
