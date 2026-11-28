@@ -84,10 +84,10 @@ interface OwnerAppProps {
     ifscCode?: string,
     note?: string
   ) => void;
-  onUnlockWorker?: (workerId: string) => void;
-  onToggleWorkerOwnerStatus?: (workerId: string, suspend: boolean) => void;
+  onUnlockWorker?: (workerId: string) => Promise<boolean> | void;
+  onToggleWorkerOwnerStatus?: (workerId: string, suspend: boolean) => Promise<boolean> | void;
   onRemoveWorker?: (workerId: string) => void;
-  onToggleCustomerOwnerStatus?: (customerId: string, suspend: boolean) => void;
+  onToggleCustomerOwnerStatus?: (customerId: string, suspend: boolean) => Promise<boolean> | void;
   onRemoveCustomer?: (customerId: string) => void;
   onNavigateToView?: (view: 'dual' | 'customer' | 'worker') => void;
   payoutHistory?: OwnerPayoutRecord[];
@@ -157,6 +157,8 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
     id: string;
     name: string;
   } | null>(null);
+  const [pendingHoldId, setPendingHoldId] = useState<string | null>(null);
+  const [pendingFeeUnlockId, setPendingFeeUnlockId] = useState<string | null>(null);
 
   // Bank Withdrawal form states
   const [withdrawAmount, setWithdrawAmount] = useState<string>('0');
@@ -383,7 +385,7 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
   });
 
   // Handle Instant Bank Withdrawal
-  const handleInitiateBankTransfer = (e?: React.FormEvent) => {
+  const handleInitiateBankTransfer = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setTransferErrorMsg(null);
     const amountNum = parseFloat(withdrawAmount);
@@ -402,6 +404,11 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
           : `⚠️ Insufficient balance! Available: ₹${availableToWithdraw}`
       );
       return;
+    }
+
+    if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+      const ok = await onVerifyOwnerGoogle();
+      if (ok === false) return;
     }
 
     soundManager.playTap();
@@ -463,13 +470,18 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
   };
 
   // Save Bank & UPI QR Details
-  const handleSaveBankConfig = (e: React.FormEvent) => {
+  const handleSaveBankConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setBankStatusMsg(null);
     if (tempBankConfig.bankAccountNumber !== tempBankConfig.confirmAccountNumber) {
       soundManager.playWarning();
       setBankStatusMsg(language === 'hi' ? '⚠️ खाता संख्या मेल नहीं खाती' : '⚠️ Account numbers do not match');
       return;
+    }
+
+    if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+      const ok = await onVerifyOwnerGoogle();
+      if (ok === false) return;
     }
 
     onUpdateConfig({
@@ -494,7 +506,7 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
   };
 
   // Save ONLY UPI ID & Custom QR Photo quickly without needing bank re-entry
-  const handleSaveQuickUpiQr = (e: React.FormEvent) => {
+  const handleSaveQuickUpiQr = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedUpi = tempBankConfig.upiId.trim();
     if (!cleanedUpi || !cleanedUpi.includes('@') || cleanedUpi.length < 5) {
@@ -505,6 +517,11 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
           : '⚠️ Please enter a valid UPI ID (e.g., 9876543210@ybl)'
       );
       return;
+    }
+
+    if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+      const ok = await onVerifyOwnerGoogle();
+      if (ok === false) return;
     }
 
     onUpdateConfig({
@@ -528,6 +545,10 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
     setIsUploadingQr(true);
     setQrStatusMsg(null);
     try {
+      if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+        const ok = await onVerifyOwnerGoogle();
+        if (ok === false) return;
+      }
       const compressedDataUrl = await compressQrImageFile(file);
       setTempBankConfig((prev) => ({ ...prev, customQrImage: compressedDataUrl }));
       onUpdateConfig({
@@ -554,8 +575,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
     }
   };
 
-  const handleRemoveCustomQr = () => {
+  const handleRemoveCustomQr = async () => {
     soundManager.playTap();
+    if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+      const ok = await onVerifyOwnerGoogle();
+      if (ok === false) return;
+    }
     setTempBankConfig((prev) => ({ ...prev, customQrImage: '' }));
     onUpdateConfig({
       ...appOwnerConfig,
@@ -854,8 +879,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                         />
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             soundManager.playWarning();
+                            if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                              const ok = await onVerifyOwnerGoogle();
+                              if (ok === false) return;
+                            }
                             onRejectUpiClaim?.(claim.id, rejectReasonText.trim() || undefined);
                             setRejectingClaimId(null);
                             setRejectReasonText('');
@@ -879,8 +908,12 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             soundManager.playSuccessCoin();
+                            if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                              const ok = await onVerifyOwnerGoogle();
+                              if (ok === false) return;
+                            }
                             onApproveUpiClaim?.(claim.id);
                           }}
                           className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 text-white text-xs font-black shadow-md flex items-center justify-center gap-1.5"
@@ -1724,21 +1757,32 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
+                                disabled={pendingHoldId === cust.id}
                                 onClick={async () => {
                                   soundManager.playTap();
                                   if (!ownerAuthVerified && onVerifyOwnerGoogle) {
                                     const ok = await onVerifyOwnerGoogle();
                                     if (ok === false) return;
                                   }
-                                  onToggleCustomerOwnerStatus?.(cust.id, !isHeld);
+                                  setPendingHoldId(cust.id);
+                                  try {
+                                    await onToggleCustomerOwnerStatus?.(cust.id, !isHeld);
+                                  } finally {
+                                    setPendingHoldId((prev) => (prev === cust.id ? null : prev));
+                                  }
                                 }}
-                                className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-all ${
+                                className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-all disabled:opacity-60 ${
                                   isHeld
                                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
                                     : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35'
                                 }`}
                               >
-                                {isHeld ? (
+                                {pendingHoldId === cust.id ? (
+                                  <>
+                                    <RefreshCw className="w-3 h-3 animate-spin" />
+                                    <span>{language === 'hi' ? 'अपडेट हो रहा है...' : 'Updating...'}</span>
+                                  </>
+                                ) : isHeld ? (
                                   <>
                                     <Check className="w-3 h-3" />
                                     <span>{language === 'hi' ? '✓ रखें / चालू करें' : 'Keep / Activate'}</span>
@@ -1921,17 +1965,30 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                           </span>
                           {worker.isBlockedDueToUnpaidFee ? (
                             <button
+                              type="button"
+                              disabled={pendingFeeUnlockId === worker.id}
                               onClick={async () => {
                                 soundManager.playTap();
                                 if (!ownerAuthVerified && onVerifyOwnerGoogle) {
                                   const ok = await onVerifyOwnerGoogle();
                                   if (ok === false) return;
                                 }
-                                if (onUnlockWorker) onUnlockWorker(worker.id);
+                                if (onUnlockWorker) {
+                                  setPendingFeeUnlockId(worker.id);
+                                  try {
+                                    await onUnlockWorker(worker.id);
+                                  } finally {
+                                    setPendingFeeUnlockId((prev) => (prev === worker.id ? null : prev));
+                                  }
+                                }
                               }}
-                              className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] flex items-center gap-1 shadow-sm"
+                              className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] flex items-center gap-1 shadow-sm disabled:opacity-60"
                             >
-                              <Unlock className="w-3 h-3" />
+                              {pendingFeeUnlockId === worker.id ? (
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Unlock className="w-3 h-3" />
+                              )}
                               <span>{language === 'hi' ? 'फीस अनलॉक' : 'Unlock Fee'}</span>
                             </button>
                           ) : (
@@ -1945,6 +2002,14 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                             </a>
                           )}
                         </div>
+
+                        {!isHeldByOwner && worker.isBlockedDueToUnpaidFee && (
+                          <p className="text-[10px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded-lg px-2 py-1">
+                            {language === 'hi'
+                              ? '⚠️ अनहोल्ड है पर ₹10 फीस लॉक के कारण ग्राहक ऐप में लाइव नहीं है — ऊपर "फीस अनलॉक" दबाएं।'
+                              : '⚠️ Unheld, but hidden in Customer App due to unpaid fee lock — tap "Unlock Fee".'}
+                          </p>
+                        )}
 
                         {/* Owner Member Control Strip: Keep/Activate, Hold, or Remove Permanently */}
                         <div className="pt-2 border-t border-slate-800/80 space-y-2">
@@ -1984,21 +2049,32 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
+                                disabled={pendingHoldId === worker.id}
                                 onClick={async () => {
                                   soundManager.playTap();
                                   if (!ownerAuthVerified && onVerifyOwnerGoogle) {
                                     const ok = await onVerifyOwnerGoogle();
                                     if (ok === false) return;
                                   }
-                                  onToggleWorkerOwnerStatus?.(worker.id, !isHeldByOwner);
+                                  setPendingHoldId(worker.id);
+                                  try {
+                                    await onToggleWorkerOwnerStatus?.(worker.id, !isHeldByOwner);
+                                  } finally {
+                                    setPendingHoldId((prev) => (prev === worker.id ? null : prev));
+                                  }
                                 }}
-                                className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-all ${
+                                className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-all disabled:opacity-60 ${
                                   isHeldByOwner
                                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
                                     : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35'
                                 }`}
                               >
-                                {isHeldByOwner ? (
+                                {pendingHoldId === worker.id ? (
+                                  <>
+                                    <RefreshCw className="w-3 h-3 animate-spin" />
+                                    <span>{language === 'hi' ? 'अपडेट हो रहा है...' : 'Updating...'}</span>
+                                  </>
+                                ) : isHeldByOwner ? (
                                   <>
                                     <Check className="w-3 h-3" />
                                     <span>{language === 'hi' ? '✓ रखें / चालू करें' : 'Keep / Activate'}</span>
@@ -2570,8 +2646,13 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                       />
                       <div className="flex items-center gap-2 shrink-0">
                         <button
-                          onClick={() => {
+                          type="button"
+                          onClick={async () => {
                             soundManager.playTap();
+                            if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                              const ok = await onVerifyOwnerGoogle();
+                              if (ok === false) return;
+                            }
                             onUpdateSupportTicket(ticket.id, draft, 'in_investigation');
                             setSupportReplyDrafts((prev) => ({ ...prev, [ticket.id]: '' }));
                           }}
@@ -2580,8 +2661,13 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
                           {language === 'hi' ? '🔍 जांच में डालें' : 'In Review'}
                         </button>
                         <button
-                          onClick={() => {
+                          type="button"
+                          onClick={async () => {
                             soundManager.playTap();
+                            if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                              const ok = await onVerifyOwnerGoogle();
+                              if (ok === false) return;
+                            }
                             onUpdateSupportTicket(
                               ticket.id,
                               draft ||
@@ -2823,13 +2909,17 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
             </p>
 
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const cleaned = newOwnerPin.trim();
                 if (!/^\d{6}$/.test(cleaned)) {
                   soundManager.playWarning();
                   setPinUpdateMsg(language === 'hi' ? 'पिन ठीक 6 अंकों (0-9) का होना चाहिए!' : 'PIN must be exactly 6 numeric digits!');
                   return;
+                }
+                if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                  const ok = await onVerifyOwnerGoogle();
+                  if (ok === false) return;
                 }
                 soundManager.playSuccessCoin();
                 onUpdateConfig({
@@ -3361,7 +3451,11 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                if (!ownerAuthVerified && onVerifyOwnerGoogle) {
+                  const ok = await onVerifyOwnerGoogle();
+                  if (ok === false) return;
+                }
                 soundManager.playSuccessCoin();
                 setConfirmCleanReset(false);
                 if (onResetAllData) {
@@ -3543,16 +3637,28 @@ export const OwnerApp: React.FC<OwnerAppProps> = ({
             </div>
           </div>
           {!ownerAuthVerified && (
-            <button
-              type="button"
-              onClick={() => {
-                soundManager.playTap();
-                void onVerifyOwnerGoogle();
-              }}
-              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs whitespace-nowrap shadow-md active:scale-95 transition-all"
-            >
-              {language === 'hi' ? 'Gmail से ओनर वेरिफाई करें' : 'Verify Owner Gmail'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playTap();
+                  void onVerifyOwnerGoogle();
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs whitespace-nowrap shadow-md active:scale-95 transition-all"
+              >
+                {language === 'hi' ? 'Gmail से ओनर वेरिफाई करें' : 'Verify Owner Gmail'}
+              </button>
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '/'}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => soundManager.playTap()}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 font-bold text-xs whitespace-nowrap flex items-center gap-1 transition-all"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'Chrome में खोलें' : 'Open in Chrome'}</span>
+              </a>
+            </div>
           )}
         </div>
       )}

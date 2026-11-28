@@ -91,11 +91,7 @@ ${activeBooking?.customerLiveLocation ? `Google Maps: https://maps.google.com/?q
     setTimeout(() => setIsCopied(false), 2000);
   };
 
-  const shareViaWhatsApp = () => {
-    soundManager.playTap();
-    const url = `https://wa.me/?text=${encodeURIComponent(emergencyMessage)}`;
-    window.open(url, '_blank');
-  };
+  const whatsappSosUrl = `https://wa.me/?text=${encodeURIComponent(emergencyMessage)}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -237,13 +233,16 @@ ${activeBooking?.customerLiveLocation ? `Google Maps: https://maps.google.com/?q
               {language === 'hi' ? 'परिवार / मित्रों को तत्काल SOS मैसेज भेजें:' : 'Send instant SOS with live GPS to family / contacts:'}
             </label>
             <div className="grid grid-cols-2 gap-2">
-              <button
-                onClick={shareViaWhatsApp}
+              <a
+                href={whatsappSosUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => soundManager.playTap()}
                 className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all active:scale-95 shadow-md"
               >
                 <Share2 className="w-3.5 h-3.5" />
                 <span>WhatsApp SOS</span>
-              </button>
+              </a>
 
               <button
                 onClick={copyEmergencyDetails}

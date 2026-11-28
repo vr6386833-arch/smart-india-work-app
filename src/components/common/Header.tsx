@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Language } from '../../types';
 import { soundManager } from '../../services/soundEffects';
+import siwLogo from '../../assets/images/smart_india_siw_logo_1792281817006.jpg';
 
 interface HeaderProps {
   activeView: 'dual' | 'customer' | 'worker' | 'owner' | 'admin';
@@ -65,7 +66,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-3 w-full md:w-auto justify-between md:justify-start">
           <div className="flex items-center gap-2.5">
             <img
-              src="/src/assets/images/smart_india_siw_logo_1792281817006.jpg"
+              src={siwLogo}
               alt="Smart India Work SIW Logo"
               referrerPolicy="no-referrer"
               className="w-10 h-10 rounded-xl object-cover shadow-lg shadow-amber-500/20 ring-1 ring-amber-400/30"

@@ -12,6 +12,7 @@ interface State {
   error: Error | null;
   errorInfo: ErrorInfo | null;
   isSafeMode: boolean;
+  confirmClearCache: boolean;
 }
 
 export class GlobalErrorBoundary extends React.Component<Props, State> {
@@ -22,6 +23,7 @@ export class GlobalErrorBoundary extends React.Component<Props, State> {
       error: null,
       errorInfo: null,
       isSafeMode: false,
+      confirmClearCache: false,
     };
   }
 
@@ -53,10 +55,12 @@ export class GlobalErrorBoundary extends React.Component<Props, State> {
   };
 
   private handleClearCache = () => {
-    if (confirm('क्या आप ऐप कैश और अस्थायी डेटा साफ़ करना चाहते हैं? (यह सुरक्षित है)')) {
-      safeStorage.clear();
-      window.location.reload();
+    if (!this.state.confirmClearCache) {
+      this.setState({ confirmClearCache: true });
+      return;
     }
+    safeStorage.clear();
+    window.location.reload();
   };
 
   public render() {
@@ -98,13 +102,37 @@ export class GlobalErrorBoundary extends React.Component<Props, State> {
                 डैशबोर्ड पर वापस जाएं (Back to Dashboard)
               </button>
 
-              <button
-                onClick={this.handleClearCache}
-                className="w-full py-2 px-4 bg-transparent hover:bg-slate-700/50 text-slate-400 hover:text-red-300 text-xs rounded-xl flex items-center justify-center gap-1.5 transition"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                कैश साफ़ करें और रीसेट करें (Clear Cache)
-              </button>
+              {this.state.confirmClearCache ? (
+                <div className="p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/40 space-y-2">
+                  <p className="text-xs text-rose-200 font-semibold">
+                    क्या आप ऐप कैश और अस्थायी डेटा साफ़ करना चाहते हैं? (यह सुरक्षित है)
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={this.handleClearCache}
+                      className="flex-1 py-2 px-3 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-lg"
+                    >
+                      हाँ, साफ़ करें
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => this.setState({ confirmClearCache: false })}
+                      className="px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold text-xs rounded-lg"
+                    >
+                      नहीं
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  onClick={this.handleClearCache}
+                  className="w-full py-2 px-4 bg-transparent hover:bg-slate-700/50 text-slate-400 hover:text-red-300 text-xs rounded-xl flex items-center justify-center gap-1.5 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  कैश साफ़ करें और रीसेट करें (Clear Cache)
+                </button>
+              )}
             </div>
 
             {/* Expandable technical details */}

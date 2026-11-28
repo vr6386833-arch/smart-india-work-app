@@ -20,11 +20,11 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Strict verified App Owner identity lock (prevents UPI hijacking, fake approvals, and database wipes)
+    // Strict verified App Owner identity lock (case-insensitive email match; prevents UPI hijacking & unauthorized wipes)
     function isVerifiedOwner() {
       return isSignedIn()
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'vr6386833@gmail.com';
+        && request.auth.token.email.lower() == 'vr6386833@gmail.com';
     }
 
     function isValidId(id) {
@@ -119,6 +119,23 @@ service cloud.firestore {
         && (!('portfolio' in data) || (data.portfolio is list && data.portfolio.size() <= 25));
     }
 
+    function isValidWorkerOwnerPatch(data) {
+      return isOptionalBool(data, 'isSuspendedByOwner')
+        && isOptionalBool(data, 'isOnline')
+        && isOptionalBool(data, 'isIdPaused')
+        && isOptionalBool(data, 'isAadhaarVerified')
+        && isOptionalBool(data, 'isBlockedDueToUnpaidFee')
+        && isOptionalNumBounded(data, 'unpaidFeeAmount', 0, 100000)
+        && isOptionalNumBounded(data, 'walletBalance', 0, 500000)
+        && isOptionalNumBounded(data, 'pendingCommissionDues', 0, 100000)
+        && isOptionalNumBounded(data, 'totalCommissionPaid', 0, 10000000);
+    }
+
+    function isValidWorkerRatingPatch(data) {
+      return isOptionalNumBounded(data, 'rating', 0, 5)
+        && isOptionalNumBounded(data, 'reviewsCount', 0, 1000000);
+    }
+
     function isValidCustomer(data, customerId) {
       return data.keys().hasAll(['id', 'name'])
         && data.id == customerId
@@ -132,6 +149,11 @@ service cloud.firestore {
         && isOptionalStringBounded(data, 'avatar', 100000)
         && isOptionalBool(data, 'isSuspendedByOwner')
         && (!('savedAddresses' in data) || (data.savedAddresses is list && data.savedAddresses.size() <= 15));
+    }
+
+    function isValidCustomerOwnerPatch(data) {
+      return isOptionalBool(data, 'isSuspendedByOwner')
+        && (!('status' in data) || data.status in ['active', 'suspended']);
     }
 
     function isValidJob(data, jobId) {
@@ -295,7 +317,7 @@ service cloud.firestore {
       allow delete: if isValidId(bookingId) && isVerifiedOwner();
     }
 
-    // 4. Workers Collection (Self-recharge & un-suspend tampering blocked; Owner-only delete)
+    // 4. Workers Collection (Owner Hold/Fee partial updates allowed directly; self-recharge & un-suspend tampering blocked; Owner-only delete)
     match /workers/{workerId} {
       allow list: if true;
       allow get: if isValidId(workerId);
@@ -309,23 +331,42 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(workerId)
-        && isValidWorker(incoming(), workerId)
-        && incoming().id == existing().id
         && (
-          isVerifiedOwner() || (
-            (!('walletBalance' in existing()) || !('walletBalance' in incoming()) || incoming().walletBalance <= existing().walletBalance)
+          (
+            isVerifiedOwner()
+            && isValidWorkerOwnerPatch(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'isSuspendedByOwner', 'isOnline', 'isIdPaused', 'idPausedReason',
+              'idPausedAt', 'idPausedUntil', 'isAadhaarVerified', 'ownerDecisionAtMs',
+              'isBlockedDueToUnpaidFee', 'unpaidFeeAmount', 'unpaidFeeReason',
+              'unpaidCustomerName', 'unpaidBookingId', 'walletBalance',
+              'pendingCommissionDues', 'totalCommissionPaid', 'updatedAt'
+            ])
+          )
+          || (
+            isValidWorkerRatingPatch(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'reviewsCount', 'updatedAt'])
+          )
+          || (
+            isValidWorker(incoming(), workerId)
+            && incoming().id == existing().id
             && (
-              (!('isSuspendedByOwner' in existing()) && (!('isSuspendedByOwner' in incoming()) || incoming().isSuspendedByOwner == false))
-              || (('isSuspendedByOwner' in existing()) && ('isSuspendedByOwner' in incoming()) && incoming().isSuspendedByOwner == existing().isSuspendedByOwner)
-            )
-            && (
-              !('isBlockedDueToUnpaidFee' in existing())
-              || existing().isBlockedDueToUnpaidFee == false
-              || (('isBlockedDueToUnpaidFee' in incoming()) && incoming().isBlockedDueToUnpaidFee == true)
-              || (
-                ('walletBalance' in existing()) && ('walletBalance' in incoming())
-                && ('unpaidFeeAmount' in existing()) && existing().unpaidFeeAmount > 0
-                && (existing().walletBalance - incoming().walletBalance) >= existing().unpaidFeeAmount
+              isVerifiedOwner() || (
+                (!('walletBalance' in existing()) || !('walletBalance' in incoming()) || incoming().walletBalance <= existing().walletBalance)
+                && (
+                  (!('isSuspendedByOwner' in existing()) && (!('isSuspendedByOwner' in incoming()) || incoming().isSuspendedByOwner == false))
+                  || (('isSuspendedByOwner' in existing()) && ('isSuspendedByOwner' in incoming()) && incoming().isSuspendedByOwner == existing().isSuspendedByOwner)
+                )
+                && (
+                  !('isBlockedDueToUnpaidFee' in existing())
+                  || existing().isBlockedDueToUnpaidFee == false
+                  || (('isBlockedDueToUnpaidFee' in incoming()) && incoming().isBlockedDueToUnpaidFee == true)
+                  || (
+                    ('walletBalance' in existing()) && ('walletBalance' in incoming())
+                    && ('unpaidFeeAmount' in existing()) && existing().unpaidFeeAmount > 0
+                    && (existing().walletBalance - incoming().walletBalance) >= existing().unpaidFeeAmount
+                  )
+                )
               )
             )
           )
@@ -333,7 +374,7 @@ service cloud.firestore {
       allow delete: if isValidId(workerId) && isVerifiedOwner();
     }
 
-    // 5. Customers Collection (Hold/Suspension protected; Owner-only delete)
+    // 5. Customers Collection (Owner Hold partial updates allowed directly; self un-hold blocked; Owner-only delete)
     match /customers/{customerId} {
       allow list: if true;
       allow get: if isValidId(customerId);
@@ -341,12 +382,23 @@ service cloud.firestore {
         && isValidCustomer(incoming(), customerId)
         && (isVerifiedOwner() || !('isSuspendedByOwner' in incoming()) || incoming().isSuspendedByOwner == false);
       allow update: if isValidId(customerId)
-        && isValidCustomer(incoming(), customerId)
-        && incoming().id == existing().id
         && (
-          isVerifiedOwner() || (
-            (!('isSuspendedByOwner' in existing()) && (!('isSuspendedByOwner' in incoming()) || incoming().isSuspendedByOwner == false))
-            || (('isSuspendedByOwner' in existing()) && ('isSuspendedByOwner' in incoming()) && incoming().isSuspendedByOwner == existing().isSuspendedByOwner)
+          (
+            isVerifiedOwner()
+            && isValidCustomerOwnerPatch(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'isSuspendedByOwner', 'status', 'ownerDecisionAtMs', 'updatedAt'
+            ])
+          )
+          || (
+            isValidCustomer(incoming(), customerId)
+            && incoming().id == existing().id
+            && (
+              isVerifiedOwner() || (
+                (!('isSuspendedByOwner' in existing()) && (!('isSuspendedByOwner' in incoming()) || incoming().isSuspendedByOwner == false))
+                || (('isSuspendedByOwner' in existing()) && ('isSuspendedByOwner' in incoming()) && incoming().isSuspendedByOwner == existing().isSuspendedByOwner)
+              )
+            )
           )
         );
       allow delete: if isValidId(customerId) && isVerifiedOwner();

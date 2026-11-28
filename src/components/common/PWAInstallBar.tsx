@@ -17,6 +17,7 @@ import {
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { Language } from '../../types';
 import { soundManager } from '../../services/soundEffects';
+import siwLogo from '../../assets/images/smart_india_siw_logo_1792281817006.jpg';
 
 interface PWAInstallBarProps {
   language: Language;
@@ -86,12 +87,6 @@ export const PWAInstallBar: React.FC<PWAInstallBarProps> = ({ language }) => {
     soundManager.playSuccessCoin();
   };
 
-  const handleOpenPwaBuilder = () => {
-    soundManager.playTap();
-    const builderUrl = `https://www.pwabuilder.com/?url=${encodeURIComponent(liveUrl)}`;
-    window.open(builderUrl, '_blank');
-  };
-
   return (
     <>
       {/* Sleek Floating Install Banner at bottom */}
@@ -103,7 +98,7 @@ export const PWAInstallBar: React.FC<PWAInstallBarProps> = ({ language }) => {
           {/* App Icon */}
           <div className="relative shrink-0">
             <img 
-              src="/src/assets/images/smart_india_siw_logo_1792281817006.jpg" 
+              src={siwLogo} 
               alt="Smart India Work SIW Logo" 
               referrerPolicy="no-referrer"
               className="w-12 h-12 rounded-xl object-cover ring-2 ring-amber-400/80 shadow-md"
@@ -260,9 +255,9 @@ export const PWAInstallBar: React.FC<PWAInstallBarProps> = ({ language }) => {
 
                 {/* Direct Live App Button */}
                 <a
-                  href="https://ais-dev-aaljpbo6od4brdelxtjxzo-896878941866.asia-east1.run.app"
+                  href={liveUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="flex items-center justify-center gap-2 p-3 rounded-xl bg-gradient-to-r from-sky-900/80 to-blue-900/80 hover:from-sky-800 border border-sky-500/50 text-white text-xs font-bold transition-all active:scale-95 text-left"
                 >
                   <Smartphone className="w-4 h-4 text-sky-300 shrink-0" />

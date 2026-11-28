@@ -89,3 +89,11 @@ export async function compressDocumentImageFile(
     reader.readAsDataURL(file);
   });
 }
+
+export async function compressAvatarImageFile(
+  file: File,
+  maxDim = 320,
+  quality = 0.72
+): Promise<string> {
+  return compressDocumentImageFile(file, maxDim, quality);
+}

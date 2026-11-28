@@ -65,6 +65,7 @@ import { ImpsPayoutModal } from './ImpsPayoutModal';
 import { OlaLiveTrackingMap } from '../common/OlaLiveTrackingMap';
 import { soundManager } from '../../services/soundEffects';
 import { launchDirectUpiApp, sanitizeUpiId } from '../../utils/upiIntentHelper';
+import { compressDocumentImageFile } from '../../utils/qrImageHelper';
 
 interface WorkerAppProps {
   worker: WorkerProfile;
@@ -122,7 +123,6 @@ interface WorkerAppProps {
   isOwnerSession?: boolean;
   onSwitchToOwner?: () => void;
   ownerPin?: string;
-  onUpdateOwnerPin?: (newPin: string) => void;
   upiPaymentClaims?: UpiPaymentRequest[];
   existingUtrs?: string[];
   onSubmitPaymentClaim?: (
@@ -181,7 +181,6 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
   isOwnerSession = false,
   onSwitchToOwner,
   ownerPin,
-  onUpdateOwnerPin,
   upiPaymentClaims = [],
   existingUtrs = [],
   onSubmitPaymentClaim,
@@ -218,6 +217,7 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
   // React to incomingBookingAlert prop from parent: support Direct Bookings AND All-Worker Open Broadcast Leads
   useEffect(() => {
     if (
+      worker.isSuspendedByOwner ||
       worker.isIdPaused ||
       isStandbyWorker ||
       isAccountBlocked ||
@@ -238,7 +238,7 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
     } else {
       setLocalIncomingAlert(null);
     }
-  }, [incomingBookingAlert, worker.id, worker.isIdPaused, isStandbyWorker, isAccountBlocked]);
+  }, [incomingBookingAlert, worker.id, worker.isSuspendedByOwner, worker.isIdPaused, isStandbyWorker, isAccountBlocked]);
 
   // Real-time observer: clear worker modals/alerts if booking cancelled, or trigger alert & voice on new job
   const prevBookingIdRef = useRef<string | null>(myActiveBooking?.id || null);
@@ -254,8 +254,8 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
       return;
     }
 
-    // If worker voluntarily paused their ID or is standby placeholder, DO NOT trigger any alert, sound, or voice!
-    if (worker.isIdPaused || isStandbyWorker) return;
+    // If worker is on Owner Hold, voluntarily paused their ID, or is standby placeholder, DO NOT trigger any alert, sound, or voice!
+    if (worker.isSuspendedByOwner || worker.isIdPaused || isStandbyWorker) return;
 
     if (myActiveBooking.serviceCategory.trim().toLowerCase() === workerCat) {
       if (myActiveBooking.id !== prevBookingIdRef.current) {
@@ -351,52 +351,58 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
     'https://images.unsplash.com/photo-1589939705384-5185137a7f0f?auto=format&fit=crop&w=800&q=80'
   ]);
 
-  // Open Broadcast Bookings (sent to ALL workers; first to accept claims it)
-  const visibleBroadcastBookings = !worker.isIdPaused
-    ? [...broadcastBookings]
-        .filter((b) => {
-          if (b.status === 'cancelled' || b.status === 'completed') return false;
-          if (myActiveBooking && b.id === myActiveBooking.id) return false;
-          if (leadScopeFilter === 'trade' && workerCat) {
-            return (b.serviceCategory || '').trim().toLowerCase() === workerCat;
-          }
-          return true;
-        })
-        .sort((a, b) => {
-          const aMatch = (a.serviceCategory || '').trim().toLowerCase() === workerCat ? 1 : 0;
-          const bMatch = (b.serviceCategory || '').trim().toLowerCase() === workerCat ? 1 : 0;
-          if (aMatch !== bMatch) return bMatch - aMatch;
-          return (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0);
-        })
-    : [];
+  // Open Broadcast Bookings (sent to ALL active, non-held workers; first to accept claims it)
+  const visibleBroadcastBookings =
+    !worker.isSuspendedByOwner && !worker.isIdPaused && !isAccountBlocked
+      ? [...broadcastBookings]
+          .filter((b) => {
+            if (b.status === 'cancelled' || b.status === 'completed') return false;
+            if (myActiveBooking && b.id === myActiveBooking.id) return false;
+            if (leadScopeFilter === 'trade' && workerCat) {
+              return (b.serviceCategory || '').trim().toLowerCase() === workerCat;
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            const aMatch = (a.serviceCategory || '').trim().toLowerCase() === workerCat ? 1 : 0;
+            const bMatch = (b.serviceCategory || '').trim().toLowerCase() === workerCat ? 1 : 0;
+            if (aMatch !== bMatch) return bMatch - aMatch;
+            return (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0);
+          })
+      : [];
 
-  // Open Job Posts (visible to ALL workers; matching trade sorted first)
-  const openJobs = !worker.isIdPaused
-    ? [...jobs]
-        .filter((j) => {
-          if (j.status !== 'open') return false;
-          if (leadScopeFilter === 'trade' && workerCat) {
-            return (j.category || '').trim().toLowerCase() === workerCat;
-          }
-          return true;
-        })
-        .sort((a, b) => {
-          const aMatch = (a.category || '').trim().toLowerCase() === workerCat ? 1 : 0;
-          const bMatch = (b.category || '').trim().toLowerCase() === workerCat ? 1 : 0;
-          if (aMatch !== bMatch) return bMatch - aMatch;
-          return (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0);
-        })
-    : [];
+  // Open Job Posts (visible to active, non-held workers; matching trade sorted first)
+  const openJobs =
+    !worker.isSuspendedByOwner && !worker.isIdPaused && !isAccountBlocked
+      ? [...jobs]
+          .filter((j) => {
+            if (j.status !== 'open') return false;
+            if (leadScopeFilter === 'trade' && workerCat) {
+              return (j.category || '').trim().toLowerCase() === workerCat;
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            const aMatch = (a.category || '').trim().toLowerCase() === workerCat ? 1 : 0;
+            const bMatch = (b.category || '').trim().toLowerCase() === workerCat ? 1 : 0;
+            if (aMatch !== bMatch) return bMatch - aMatch;
+            return (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0);
+          })
+      : [];
 
   const totalLiveLeadsCount = visibleBroadcastBookings.length + openJobs.length;
 
   const isOtpVerified = myActiveBooking?.isOtpVerified || myActiveBooking?.status === 'in_progress' || myActiveBooking?.status === 'completed';
 
-  const handleWorkerPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      soundManager.playTap();
-      const file = files[0];
+  const handleWorkerPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    soundManager.playTap();
+    try {
+      const compressed = await compressDocumentImageFile(file);
+      setWorkerWorkPhotos((prev) => [...prev, compressed]);
+      soundManager.playSuccess();
+    } catch {
       const reader = new FileReader();
       reader.onload = (event) => {
         if (event.target?.result) {
@@ -404,6 +410,8 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
         }
       };
       reader.readAsDataURL(file);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -412,7 +420,7 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
       {/* Top Worker App Bar (2 clean rows so nothing overflows on mobile) */}
       <div 
         className="bg-slate-900 border-b border-slate-800 px-3 sm:px-4 pb-2 z-20 shrink-0"
-        style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 2.25rem)' }}
+        style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 0.75rem)' }}
       >
         {/* Row 1: Identity & Primary Controls */}
         <div className="flex items-center justify-between gap-2">
@@ -642,11 +650,16 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
 
           <button
             type="button"
+            disabled={Boolean(worker.isSuspendedByOwner)}
             onClick={() => {
+              if (worker.isSuspendedByOwner) {
+                soundManager.playWarning();
+                return;
+              }
               soundManager.playTap();
               setIsIdPauseModalOpen(true);
             }}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
               worker.isIdPaused
                 ? 'bg-amber-500 text-slate-950 font-black'
                 : 'bg-slate-800 text-amber-400 border border-slate-700'
@@ -2995,7 +3008,6 @@ export const WorkerApp: React.FC<WorkerAppProps> = ({
         }}
         language={language}
         ownerPin={ownerPin}
-        onUpdatePin={onUpdateOwnerPin}
       />
     </div>
   );

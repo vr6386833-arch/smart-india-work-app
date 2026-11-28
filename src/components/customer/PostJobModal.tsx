@@ -18,6 +18,7 @@ import { JobPost, Language } from '../../types';
 import { soundManager } from '../../services/soundEffects';
 import { ImageLightboxModal } from '../common/ImageLightboxModal';
 import { getFreshPhoneGps, reverseGeocodePhoneCoords } from '../../utils/liveGpsService';
+import { compressDocumentImageFile } from '../../utils/qrImageHelper';
 
 interface PostJobModalProps {
   isOpen: boolean;
@@ -90,11 +91,15 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      soundManager.playTap();
-      const file = files[0];
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    soundManager.playTap();
+    try {
+      const compressed = await compressDocumentImageFile(file);
+      setPhotos((prev) => [...prev, compressed]);
+      soundManager.playSuccess();
+    } catch {
       const reader = new FileReader();
       reader.onload = (event) => {
         if (event.target?.result) {
@@ -102,6 +107,8 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
         }
       };
       reader.readAsDataURL(file);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 

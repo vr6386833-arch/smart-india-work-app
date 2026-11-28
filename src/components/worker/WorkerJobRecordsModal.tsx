@@ -58,6 +58,7 @@ export const WorkerJobRecordsModal: React.FC<WorkerJobRecordsModalProps> = ({
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [isAddRecordOpen, setIsAddRecordOpen] = useState(false);
   const [selectedSlipRecord, setSelectedSlipRecord] = useState<WorkerJobRecord | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Form state for adding a manual work record
   const [formCustName, setFormCustName] = useState('');
@@ -465,18 +466,43 @@ export const WorkerJobRecordsModal: React.FC<WorkerJobRecordsModalProps> = ({
                       <span>{language === 'hi' ? 'रसीद / पर्ची' : 'Work Slip / Bill'}</span>
                     </button>
 
-                    <button
-                      onClick={() => {
-                        if (window.confirm(language === 'hi' ? 'क्या आप इस कार्य रिकॉर्ड को हटाना चाहते हैं?' : 'Are you sure you want to delete this work record?')) {
-                          onDeleteRecord(rec.id);
+                    {confirmDeleteId === rec.id ? (
+                      <div className="flex items-center gap-1 bg-rose-950/70 border border-rose-500/40 rounded-lg px-2 py-0.5">
+                        <span className="text-[10px] text-rose-200 font-bold">
+                          {language === 'hi' ? 'हटाएं?' : 'Delete?'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteRecord(rec.id);
+                            setConfirmDeleteId(null);
+                            soundManager.playTap();
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black"
+                        >
+                          {language === 'hi' ? 'हाँ' : 'Yes'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold"
+                        >
+                          {language === 'hi' ? 'नहीं' : 'No'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
                           soundManager.playTap();
-                        }
-                      }}
-                      title="Delete record"
-                      className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                          setConfirmDeleteId(rec.id);
+                        }}
+                        title="Delete record"
+                        className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

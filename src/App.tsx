@@ -56,11 +56,15 @@ import {
   cancelCustomerActiveBookingsInFirestore,
   cancelJobPostInFirestore,
   syncJobToFirestore,
-  syncWorkerToFirestore, 
+  syncWorkerToFirestore,
+  updateWorkerOwnerHoldStatus,
+  updateWorkerFeeUnlockInFirestore,
+  updateWorkerRatingInFirestore,
   syncCustomerToFirestore,
+  updateCustomerOwnerHoldStatus,
   deleteWorkerFromFirestore,
   deleteCustomerFromFirestore,
-  syncCommissionToFirestore, 
+  syncCommissionToFirestore,
   syncPayoutToFirestore,
   syncChatMessageToFirestore,
   syncAppConfigToFirestore,
@@ -84,6 +88,7 @@ import {
   purgeAllFirestoreData,
   listenToOwnerAuthState,
   signInOwnerWithGoogle,
+  resolveOwnerRedirectSignIn,
   OWNER_ADMIN_EMAIL
 } from './services/firebase';
 import type { SendMessageOptions } from './components/customer/ChatCallModal';
@@ -227,11 +232,30 @@ export default function App() {
   });
 
   React.useEffect(() => {
-    return listenToOwnerAuthState(setOwnerAuthState);
-  }, []);
+    const unsub = listenToOwnerAuthState(setOwnerAuthState);
+    void resolveOwnerRedirectSignIn().then((res) => {
+      if (!res) return;
+      if (res.ok) {
+        soundManager.playSuccessCoin();
+        showToast(
+          language === 'hi'
+            ? `🛡️ ओनर सुरक्षा लॉक खुल गया (${res.email || OWNER_ADMIN_EMAIL})`
+            : `🛡️ Owner security verified (${res.email || OWNER_ADMIN_EMAIL})`,
+          'success'
+        );
+      } else if (res.errorHi) {
+        soundManager.playWarning();
+        showToast(res.errorHi, 'warning');
+      }
+    });
+    return unsub;
+  }, [language, showToast]);
 
   const handleVerifyOwnerGoogle = React.useCallback(async (): Promise<boolean> => {
     const res = await signInOwnerWithGoogle();
+    if (res.redirected) {
+      return false;
+    }
     if (res.ok) {
       soundManager.playSuccessCoin();
       showToast(
@@ -2644,9 +2668,9 @@ export default function App() {
   };
 
   // 7d. Admin Manual Unlock Worker
-  const handleUnlockWorkerByAdmin = async (workerId: string) => {
+  const handleUnlockWorkerByAdmin = async (workerId: string): Promise<boolean> => {
     const target = workers.find((w) => w.id === workerId);
-    if (!target) return;
+    if (!target) return false;
     const updated: WorkerProfile = {
       ...target,
       isBlockedDueToUnpaidFee: false,
@@ -2656,11 +2680,11 @@ export default function App() {
       unpaidBookingId: undefined,
     };
     setWorkers((prev) => prev.map((w) => (w.id === workerId ? updated : w)));
-    const res = await syncWorkerToFirestore(updated);
+    const res = await updateWorkerFeeUnlockInFirestore(workerId, updated);
     if (!res.ok) {
       setWorkers((prev) => prev.map((w) => (w.id === workerId ? target : w)));
       handleFirestoreWriteOutcome(res, 'फीस अनलॉक', 'unlock worker fee');
-      return;
+      return false;
     }
     soundManager.playSuccessCoin();
     showToast(
@@ -2669,12 +2693,13 @@ export default function App() {
         : `🔓 Worker "${target.name}" fee lock cleared.`,
       'success'
     );
+    return true;
   };
 
   // 7d-2. Owner Member Control: Keep Active / Put on Hold / Remove Permanently (Workers & Customers)
-  const handleToggleWorkerOwnerStatus = async (workerId: string, suspend: boolean) => {
+  const handleToggleWorkerOwnerStatus = async (workerId: string, suspend: boolean): Promise<boolean> => {
     const target = workers.find((w) => w.id === workerId);
-    if (!target) return;
+    if (!target) return false;
     const updated: WorkerProfile = {
       ...target,
       isSuspendedByOwner: suspend,
@@ -2683,6 +2708,7 @@ export default function App() {
         ? {}
         : {
             isIdPaused: false,
+            isAadhaarVerified: true,
             idPausedReason: undefined,
             idPausedAt: undefined,
             idPausedUntil: undefined,
@@ -2690,11 +2716,11 @@ export default function App() {
       ownerDecisionAtMs: Date.now(),
     };
     setWorkers((prev) => prev.map((w) => (w.id === workerId ? updated : w)));
-    const res = await syncWorkerToFirestore(updated);
+    const res = await updateWorkerOwnerHoldStatus(workerId, suspend, updated);
     if (!res.ok) {
       setWorkers((prev) => prev.map((w) => (w.id === workerId ? target : w)));
       handleFirestoreWriteOutcome(res, suspend ? 'कारीगर होल्ड' : 'कारीगर अनहोल्ड', suspend ? 'hold worker' : 'unhold worker');
-      return;
+      return false;
     }
     if (suspend) {
       soundManager.playWarning();
@@ -2703,6 +2729,14 @@ export default function App() {
           ? `⏸ कारीगर "${target.name}" को अस्थायी रूप से रोका (Hold) गया।`
           : `⏸ Worker "${target.name}" placed on Hold.`,
         'info'
+      );
+    } else if (updated.isBlockedDueToUnpaidFee) {
+      soundManager.playWarning();
+      showToast(
+        language === 'hi'
+          ? `✓ "${target.name}" अनहोल्ड हुए, लेकिन ₹${updated.unpaidFeeAmount || 10} फीस लॉक है — ग्राहक ऐप में लाइव करने के लिए "फीस अनलॉक" भी दबाएं।`
+          : `✓ "${target.name}" unheld, but fee-locked — tap "Unlock Fee" so they appear live in Customer App.`,
+        'warning'
       );
     } else {
       soundManager.playSuccessCoin();
@@ -2713,6 +2747,7 @@ export default function App() {
         'success'
       );
     }
+    return true;
   };
 
   const handleRemoveWorkerByOwner = (workerId: string) => {
@@ -2755,9 +2790,9 @@ export default function App() {
     );
   };
 
-  const handleToggleCustomerOwnerStatus = async (customerId: string, suspend: boolean) => {
+  const handleToggleCustomerOwnerStatus = async (customerId: string, suspend: boolean): Promise<boolean> => {
     const target = customers.find((c) => c.id === customerId);
-    if (!target) return;
+    if (!target) return false;
     const updated: CustomerProfile = {
       ...target,
       isSuspendedByOwner: suspend,
@@ -2765,11 +2800,11 @@ export default function App() {
       ownerDecisionAtMs: Date.now(),
     };
     setCustomers((prev) => prev.map((c) => (c.id === customerId ? updated : c)));
-    const res = await syncCustomerToFirestore(updated);
+    const res = await updateCustomerOwnerHoldStatus(customerId, suspend, updated);
     if (!res.ok) {
       setCustomers((prev) => prev.map((c) => (c.id === customerId ? target : c)));
       handleFirestoreWriteOutcome(res, suspend ? 'ग्राहक होल्ड' : 'ग्राहक अनहोल्ड', suspend ? 'hold customer' : 'unhold customer');
-      return;
+      return false;
     }
     if (suspend) {
       soundManager.playWarning();
@@ -2788,6 +2823,7 @@ export default function App() {
         'success'
       );
     }
+    return true;
   };
 
   const handleRemoveCustomerByOwner = (customerId: string) => {
@@ -3351,7 +3387,7 @@ export default function App() {
           const newCount = w.reviewsCount + 1;
           const newRating = Number(((w.rating * w.reviewsCount + stars) / newCount).toFixed(2));
           const updated = { ...w, rating: newRating, reviewsCount: newCount };
-          syncWorkerToFirestore(updated);
+          void updateWorkerRatingInFirestore(targetWorkerId, newRating, newCount);
           return updated;
         }
         return w;
@@ -4070,13 +4106,6 @@ export default function App() {
             }}
             language={language}
             ownerPin={appOwnerConfig.ownerSecurityPin || '123456'}
-            onUpdatePin={(newPin) => {
-              setAppOwnerConfig((prev) => ({ ...prev, ownerSecurityPin: newPin }));
-              try {
-                safeStorage.setItem('smart_india_owner_pin', newPin);
-                SecurityShieldService.setMasterPin(newPin);
-              } catch {}
-            }}
           />
         </React.Suspense>
       )}
@@ -4460,13 +4489,6 @@ export default function App() {
               }}
               onResetData={handleResetData}
               ownerPin={appOwnerConfig.ownerSecurityPin || '123456'}
-              onUpdateOwnerPin={(newPin) => {
-                setAppOwnerConfig((prev) => ({ ...prev, ownerSecurityPin: newPin }));
-                try {
-                  safeStorage.setItem('smart_india_owner_pin', newPin);
-                  SecurityShieldService.setMasterPin(newPin);
-                } catch {}
-              }}
               onOpenOnboarding={(isOwnerSession || customer.id.startsWith('c_new_guest')) ? () => {
                 soundManager.playTap();
                 setShowOnboarding(true);
@@ -4557,13 +4579,6 @@ export default function App() {
                 setActiveView('owner');
               }}
               ownerPin={appOwnerConfig.ownerSecurityPin || '123456'}
-              onUpdateOwnerPin={(newPin) => {
-                setAppOwnerConfig((prev) => ({ ...prev, ownerSecurityPin: newPin }));
-                try {
-                  safeStorage.setItem('smart_india_owner_pin', newPin);
-                  SecurityShieldService.setMasterPin(newPin);
-                } catch {}
-              }}
               onOpenOnboarding={(isOwnerSession || activeWorker.id === DEFAULT_STANDBY_WORKER.id) ? () => {
                 soundManager.playTap();
                 setShowOnboarding(true);

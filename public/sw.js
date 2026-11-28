@@ -3,11 +3,13 @@
  * Handles High-Priority Background Push, Chrome Offline Caching & Sync
  */
 
-const CACHE_NAME = 'smart-india-work-v2';
+const CACHE_NAME = 'smart-india-work-v3';
 const PRECACHE_ASSETS = [
+  '/',
   '/manifest.json',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
   '/assets/icon-192.svg',
   '/assets/icon-512.svg'
@@ -72,7 +74,7 @@ self.addEventListener('fetch', (event) => {
             return cachedResponse;
           }
           if (isHtmlNav) {
-            return caches.match('/index.html');
+            return caches.match('/').then((rootCached) => rootCached || caches.match('/index.html'));
           }
         });
       })

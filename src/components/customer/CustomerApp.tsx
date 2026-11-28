@@ -90,7 +90,6 @@ interface CustomerAppProps {
   onToggleLanguage?: (lang: Language) => void;
   onResetData?: () => void;
   ownerPin?: string;
-  onUpdateOwnerPin?: (newPin: string) => void;
   onOpenOnboarding?: () => void;
   isOwnerSession?: boolean;
 }
@@ -133,7 +132,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
   onToggleLanguage,
   onResetData,
   ownerPin,
-  onUpdateOwnerPin,
   onOpenOnboarding,
   isOwnerSession = false,
 }) => {
@@ -322,7 +320,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             {/* Fixed Non-Scrolling Search Bar & Category Filter Bar */}
             <div
               className="shrink-0 bg-slate-950 border-b border-slate-800/80 px-3.5 pb-2.5 space-y-2.5 z-20"
-              style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 2.25rem)' }}
+              style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 0.75rem)' }}
             >
               {/* Owner-Only Quick Return Strip (hidden for regular customers) */}
               {isOwnerSession && onSwitchToOwner && (
@@ -770,7 +768,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             {/* Fixed Service Search & Category Filter Header */}
             <div
               className="shrink-0 bg-slate-950 border-b border-slate-800/80 px-4 pb-3 space-y-2.5 z-20"
-              style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 2.25rem)' }}
+              style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 0.75rem)' }}
             >
               {/* Search Services Input */}
               <div className="relative">
@@ -1062,7 +1060,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         {activeTab === 'bookings' && (
           <div
             className="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col"
-            style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 2.25rem)' }}
+            style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 0.75rem)' }}
           >
             {safeActiveBooking ? (
               <LiveTrackingView
@@ -1124,7 +1122,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         {activeTab === 'profile' && (
           <div
             className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 space-y-4 text-xs"
-            style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 2.25rem)' }}
+            style={{ paddingTop: 'max(env(safe-area-inset-top, 0px), 0.75rem)' }}
           >
             {/* User Profile Card */}
             <div className="bg-slate-900 rounded-2xl p-4 border border-slate-800 space-y-3">
@@ -1767,8 +1765,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
           workerName={safeActiveBooking.workerName}
           workerAvatar={safeActiveBooking.workerAvatar}
           serviceCategory={safeActiveBooking.serviceCategory}
-          onRateSubmit={(stars, rev) => {
-            onRateWorker(safeActiveBooking.id, stars, rev);
+          onRateSubmit={(stars, rev, tags) => {
+            const tagText = tags && tags.length > 0 ? `[${tags.join(', ')}] ` : '';
+            onRateWorker(safeActiveBooking.id, stars, `${tagText}${rev || ''}`.trim());
           }}
         />
       )}
@@ -1867,7 +1866,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         }}
         language={language}
         ownerPin={ownerPin}
-        onUpdatePin={onUpdateOwnerPin}
       />
     </div>
   );

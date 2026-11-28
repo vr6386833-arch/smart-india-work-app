@@ -26,6 +26,8 @@ import {
 import { WorkerProfile, Language } from '../../types';
 import { CATEGORIES } from '../../data/mockData';
 import { soundManager } from '../../services/soundEffects';
+import { compressAvatarImageFile } from '../../utils/qrImageHelper';
+import { normalizeIndianPhone10, validateIndianMobile10 } from '../../services/firebase';
 
 interface WorkerIdCardModalProps {
   isOpen: boolean;
@@ -60,51 +62,22 @@ export const WorkerIdCardModal: React.FC<WorkerIdCardModalProps> = ({
   const [bloodGroup, setBloodGroup] = useState(worker.bloodGroup || 'B+');
   const [emergencyContact, setEmergencyContact] = useState(worker.emergencyContact || '+91 98765 00112');
 
-  // OTP Verification state for ID updates
-  const [cardOtpSent, setCardOtpSent] = useState(false);
-  const [cardGeneratedOtp, setCardGeneratedOtp] = useState('');
-  const [cardEnteredOtp, setCardEnteredOtp] = useState('');
-  const [isCardOtpVerified, setIsCardOtpVerified] = useState(true);
-  const [cardSmsToast, setCardSmsToast] = useState<string | null>(null);
-  const [cardOtpError, setCardOtpError] = useState('');
+  const [phoneError, setPhoneError] = useState('');
 
   if (!isOpen) return null;
 
   const currentCategoryObj = CATEGORIES.find((c) => c.id === category) || CATEGORIES[0];
   const idNumber = worker.workerIdCode || `SI-WRK-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
 
-  const handleSendCardOtp = () => {
-    const cleaned = phone.replace(/\D/g, '');
-    if (cleaned.length < 10) {
-      setCardOtpError(language === 'hi' ? 'कृपया 10 अंकों का वैध मोबाइल नंबर दर्ज करें' : 'Please enter valid 10-digit mobile number');
-      return;
-    }
-    setCardOtpError('');
-    const code = Math.floor(1000 + Math.random() * 9000).toString();
-    setCardGeneratedOtp(code);
-    setCardOtpSent(true);
-    soundManager.playLeadPing();
-    const msg = `Smart India ID: कारीगर ID कार्ड सत्यापन हेतु OTP: [ ${code} ] है। Valid for 10 mins.`;
-    setCardSmsToast(msg);
-  };
-
-  const handleVerifyCardOtp = () => {
-    if (Boolean(cardGeneratedOtp) && cardEnteredOtp === cardGeneratedOtp) {
-      setIsCardOtpVerified(true);
-      setCardOtpError('');
-      soundManager.playPaymentSuccess();
-      setCardSmsToast(null);
-    } else {
-      setCardOtpError(language === 'hi' ? 'गलत OTP! कृपया SMS में आया कोड दर्ज करें' : 'Incorrect OTP! Please check SMS');
-      soundManager.playError();
-    }
-  };
-
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      soundManager.playTap();
-      const file = files[0];
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    soundManager.playTap();
+    try {
+      const compressed = await compressAvatarImageFile(file);
+      setAvatar(compressed);
+      soundManager.playSuccess();
+    } catch {
       const reader = new FileReader();
       reader.onload = (event) => {
         if (event.target?.result) {
@@ -112,6 +85,8 @@ export const WorkerIdCardModal: React.FC<WorkerIdCardModalProps> = ({
         }
       };
       reader.readAsDataURL(file);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -122,13 +97,25 @@ export const WorkerIdCardModal: React.FC<WorkerIdCardModalProps> = ({
 
   const handleSaveIdCard = (e: React.FormEvent) => {
     e.preventDefault();
+    const clean10 = normalizeIndianPhone10(phone);
+    if (!validateIndianMobile10(clean10)) {
+      soundManager.playWarning();
+      setPhoneError(
+        language === 'hi'
+          ? 'कृपया सही 10 अंकों का भारतीय मोबाइल नंबर दर्ज करें'
+          : 'Please enter a valid 10-digit Indian mobile number'
+      );
+      return;
+    }
+    setPhoneError('');
     soundManager.playSuccessCoin();
+    const formattedPhone = `+91 ${clean10.slice(0, 5)} ${clean10.slice(5)}`;
 
     const updated: WorkerProfile = {
       ...worker,
       name: name.trim() || worker.name,
       age: Number(age) || worker.age || 30,
-      phone: phone.trim() || worker.phone,
+      phone: formattedPhone,
       category,
       experienceYears: Number(experience) || 5,
       dailyRate: Number(dailyRate) || 800,
@@ -174,50 +161,6 @@ export const WorkerIdCardModal: React.FC<WorkerIdCardModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 animate-in fade-in duration-200">
-      {/* Simulated SMS Alert Banner */}
-      {cardSmsToast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] w-full max-w-sm px-3 animate-in slide-in-from-top-4 duration-300">
-          <div className="bg-slate-900/98 border-2 border-emerald-500 rounded-2xl p-3.5 shadow-2xl shadow-emerald-500/40 text-slate-100 flex items-start gap-3 backdrop-blur-xl">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center text-emerald-400 shrink-0">
-              <Smartphone className="w-4 h-4 animate-pulse" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] uppercase font-black tracking-wider text-emerald-400">
-                  📱 SMS • SMART INDIA ID
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCardSmsToast(null)}
-                  className="text-slate-400 hover:text-white text-xs"
-                >
-                  ✕
-                </button>
-              </div>
-              <p className="text-xs text-slate-200 mt-1 font-medium leading-snug">
-                {cardSmsToast}
-              </p>
-              <div className="mt-2 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCardEnteredOtp(cardGeneratedOtp);
-                    setIsCardOtpVerified(true);
-                    setCardOtpError('');
-                    soundManager.playPaymentSuccess();
-                    setCardSmsToast(null);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[10px] flex items-center gap-1 active:scale-95"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>1-Click Auto Fill ({cardGeneratedOtp})</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
         {/* Modal Top Bar */}
         <div className="bg-slate-950 p-4 border-b border-slate-800 flex items-center justify-between">
@@ -528,76 +471,26 @@ export const WorkerIdCardModal: React.FC<WorkerIdCardModalProps> = ({
                     <label className="block text-slate-300 font-semibold">
                       Mobile (मोबाइल) *
                     </label>
-                    {isCardOtpVerified ? (
+                    {validateIndianMobile10(normalizeIndianPhone10(phone)) && (
                       <span className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
                         <Check className="w-3 h-3" />
-                        <span>OTP Verified</span>
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-amber-400 font-semibold">
-                        OTP Verification Required
+                        <span>Valid 10-Digit</span>
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="tel"
-                      required
-                      value={phone}
-                      onChange={(e) => {
-                        setPhone(e.target.value);
-                        if (e.target.value !== worker.phone) {
-                          setIsCardOtpVerified(false);
-                          setCardOtpSent(false);
-                        }
-                      }}
-                      placeholder="+91 98765 43210"
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleSendCardOtp}
-                      className="px-3 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 text-xs font-bold shrink-0 transition-colors"
-                    >
-                      {cardOtpSent ? 'Resend' : 'Send OTP'}
-                    </button>
-                  </div>
-
-                  {cardOtpSent && !isCardOtpVerified && (
-                    <div className="mt-2 p-2.5 rounded-xl bg-slate-950 border border-emerald-500/40 space-y-2">
-                      <div className="flex items-center justify-between text-[11px] text-slate-300">
-                        <span>SMS से 4-अंकों का OTP दर्ज करें:</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCardEnteredOtp(cardGeneratedOtp || '8492');
-                          }}
-                          className="text-emerald-400 hover:underline font-bold"
-                        >
-                          {language === 'hi' ? 'स्वतः भरें' : 'Auto-fill'}
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          maxLength={4}
-                          value={cardEnteredOtp}
-                          onChange={(e) => setCardEnteredOtp(e.target.value.replace(/\D/g, ''))}
-                          placeholder="4-digit OTP"
-                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-xs font-mono font-bold text-white focus:outline-none focus:border-emerald-500"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleVerifyCardOtp}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
-                        >
-                          Verify OTP
-                        </button>
-                      </div>
-                      {cardOtpError && (
-                        <p className="text-[10px] text-red-400">{cardOtpError}</p>
-                      )}
-                    </div>
+                  <input
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => {
+                      setPhone(e.target.value);
+                      if (phoneError) setPhoneError('');
+                    }}
+                    placeholder="+91 98765 43210"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  {phoneError && (
+                    <p className="text-[10px] text-rose-400 mt-1 font-semibold">{phoneError}</p>
                   )}
                 </div>
               </div>

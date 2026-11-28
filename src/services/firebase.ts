@@ -27,6 +27,8 @@ import {
   Auth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   onAuthStateChanged,
   signOut,
 } from 'firebase/auth';
@@ -327,14 +329,42 @@ export async function signInCustomerWithGoogle() {
   return cred.user;
 }
 
-export async function signInOwnerWithGoogle(): Promise<{ ok: boolean; email?: string; errorHi?: string }> {
-  if (!auth) return { ok: false, errorHi: 'Firebase Auth उपलब्ध नहीं है।' };
+export async function resolveOwnerRedirectSignIn(): Promise<{ ok: boolean; email?: string; errorHi?: string } | null> {
+  if (!auth) return null;
   try {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({
-      prompt: 'select_account',
-      login_hint: OWNER_ADMIN_EMAIL,
-    });
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    const signedEmail = (result.user.email || '').toLowerCase();
+    if (signedEmail !== OWNER_ADMIN_EMAIL || !result.user.emailVerified) {
+      await signOut(auth).catch(() => {});
+      return {
+        ok: false,
+        email: result.user.email || undefined,
+        errorHi: `केवल ओनर Gmail (${OWNER_ADMIN_EMAIL}) से ही लॉगिन मान्य है। आपने ${result.user.email || 'गलत ईमेल'} चुना है।`,
+      };
+    }
+    return { ok: true, email: result.user.email || OWNER_ADMIN_EMAIL };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code && code !== 'auth/no-auth-event') {
+      return {
+        ok: false,
+        errorHi: err instanceof Error ? err.message : 'Gmail वेरिफिकेशन विफल रहा।',
+      };
+    }
+    return null;
+  }
+}
+
+export async function signInOwnerWithGoogle(): Promise<{ ok: boolean; email?: string; redirected?: boolean; errorHi?: string }> {
+  if (!auth) return { ok: false, errorHi: 'Firebase Auth उपलब्ध नहीं है।' };
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({
+    prompt: 'select_account',
+    login_hint: OWNER_ADMIN_EMAIL,
+  });
+  const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+  try {
     const cred = await signInWithPopup(auth, provider);
     const signedEmail = (cred.user.email || '').toLowerCase();
     if (signedEmail !== OWNER_ADMIN_EMAIL || !cred.user.emailVerified) {
@@ -351,10 +381,24 @@ export async function signInOwnerWithGoogle(): Promise<{ ok: boolean; email?: st
     if (code === 'auth/popup-closed-by-user') {
       return { ok: false, errorHi: 'Gmail वेरिफिकेशन बीच में रद्द किया गया।' };
     }
-    if (code === 'auth/unauthorized-domain' || code === 'auth/popup-blocked') {
+    if (
+      !inIframe &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      try {
+        await signInWithRedirect(auth, provider);
+        return { ok: false, redirected: true };
+      } catch (redirErr) {
+        return {
+          ok: false,
+          errorHi: redirErr instanceof Error ? redirErr.message : 'Gmail रीडायरेक्ट विफल रहा।',
+        };
+      }
+    }
+    if (code === 'auth/unauthorized-domain' || code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
       return {
         ok: false,
-        errorHi: `इस ब्राउज़र/ऐप में पॉपअप ब्लॉक है — कृपया अपने फोन के Chrome ब्राउज़र में वेब लिंक खोलकर ${OWNER_ADMIN_EMAIL} से वेरिफाई करें।`,
+        errorHi: `इस प्रीव्यू/ऐप विंडो में पॉपअप ब्लॉक है — ऊपर "🌐 Chrome में खोलें" बटन से ब्राउज़र में खोलकर ${OWNER_ADMIN_EMAIL} से वेरिफाई करें।`,
       };
     }
     return {
@@ -794,15 +838,83 @@ export async function syncJobToFirestore(job: JobPost): Promise<FirestoreWriteRe
   }
 }
 
+export function sanitizeWorkerForFirestore(worker: WorkerProfile): Record<string, unknown> {
+  const phone10 = normalizeIndianPhone10(worker.phone);
+  const safePhoneRaw = (worker.phone || '').trim();
+  const validPhone =
+    safePhoneRaw.length >= 10 && safePhoneRaw.length <= 20
+      ? safePhoneRaw
+      : phone10.length === 10
+      ? phone10
+      : '9000000000';
+  const safeAvatar =
+    worker.avatar && worker.avatar.length <= 95000
+      ? worker.avatar
+      : 'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?auto=format&fit=crop&w=400&q=80';
+
+  const cleaned = stripUndefined({
+    ...worker,
+    name: (worker.name || 'Smart India Worker').trim().slice(0, 120) || 'Smart India Worker',
+    nameHi: worker.nameHi ? worker.nameHi.slice(0, 120) : undefined,
+    phone: validPhone,
+    ...(phone10.length === 10 ? { phone10 } : {}),
+    category: worker.category ? worker.category.slice(0, 80) : undefined,
+    city: worker.city ? worker.city.slice(0, 80) : undefined,
+    locality: worker.locality ? worker.locality.slice(0, 160) : undefined,
+    workerIdCode: worker.workerIdCode ? worker.workerIdCode.slice(0, 64) : undefined,
+    aadhaarNumber: worker.aadhaarNumber ? worker.aadhaarNumber.slice(0, 32) : undefined,
+    aadhaarFrontPhoto:
+      worker.aadhaarFrontPhoto && worker.aadhaarFrontPhoto.length <= 440000 ? worker.aadhaarFrontPhoto : undefined,
+    aadhaarBackPhoto:
+      worker.aadhaarBackPhoto && worker.aadhaarBackPhoto.length <= 440000 ? worker.aadhaarBackPhoto : undefined,
+    avatar: safeAvatar,
+    walletBalance: Math.min(500000, Math.max(0, Number(worker.walletBalance) || 0)),
+    unpaidFeeAmount: Math.min(100000, Math.max(0, Number(worker.unpaidFeeAmount) || 0)),
+    pendingCommissionDues: Math.min(100000, Math.max(0, Number(worker.pendingCommissionDues) || 0)),
+    totalCommissionPaid: Math.min(10000000, Math.max(0, Number(worker.totalCommissionPaid) || 0)),
+    completedJobsCount: Math.min(1000000, Math.max(0, Number(worker.completedJobsCount) || 0)),
+    rating: Math.min(5, Math.max(0, Number(worker.rating) || 0)),
+    subSkills: Array.isArray(worker.subSkills) ? worker.subSkills.slice(0, 20) : undefined,
+    portfolio: Array.isArray(worker.portfolio) ? worker.portfolio.slice(0, 25) : undefined,
+  });
+  return cleaned;
+}
+
+export function sanitizeCustomerForFirestore(customer: CustomerProfile): Record<string, unknown> {
+  const phone10 = normalizeIndianPhone10(customer.phone);
+  const safePhoneRaw = (customer.phone || '').trim();
+  const validPhone =
+    safePhoneRaw.length >= 1 && safePhoneRaw.length <= 20
+      ? safePhoneRaw
+      : phone10.length === 10
+      ? phone10
+      : undefined;
+  const safeAvatar =
+    customer.avatar && customer.avatar.length <= 95000
+      ? customer.avatar
+      : 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=400&q=80';
+
+  return stripUndefined({
+    ...customer,
+    name: (customer.name || 'Smart India Customer').trim().slice(0, 120) || 'Smart India Customer',
+    phone: validPhone,
+    ...(phone10.length === 10 ? { phone10 } : {}),
+    email: customer.email ? customer.email.slice(0, 160) : undefined,
+    city: customer.city ? customer.city.slice(0, 80) : undefined,
+    locality: customer.locality ? customer.locality.slice(0, 160) : undefined,
+    address: customer.address ? customer.address.slice(0, 400) : undefined,
+    avatar: safeAvatar,
+    savedAddresses: Array.isArray(customer.savedAddresses) ? customer.savedAddresses.slice(0, 15) : undefined,
+  });
+}
+
 // Sync worker profile & lock status to cloud
 export async function syncWorkerToFirestore(worker: WorkerProfile): Promise<FirestoreWriteResult> {
   if (!db) return { ok: false, error: 'Firestore unavailable' };
   try {
     const workerRef = doc(db, 'workers', worker.id);
-    const phone10 = normalizeIndianPhone10(worker.phone);
     await setDoc(workerRef, {
-      ...stripUndefined(worker),
-      ...(phone10.length === 10 ? { phone10 } : {}),
+      ...sanitizeWorkerForFirestore(worker),
       updatedAt: serverTimestamp(),
     }, { merge: true });
     return { ok: true };
@@ -817,20 +929,187 @@ export async function syncWorkerToFirestore(worker: WorkerProfile): Promise<Fire
   }
 }
 
+// Partial Owner Hold / Unhold update for Worker (bypasses legacy full-doc validation issues; restores live visibility cleanly)
+export async function updateWorkerOwnerHoldStatus(
+  workerId: string,
+  suspend: boolean,
+  fallbackWorker?: WorkerProfile
+): Promise<FirestoreWriteResult> {
+  if (!db || !workerId) return { ok: false, error: 'Firestore unavailable' };
+  try {
+    const workerRef = doc(db, 'workers', workerId);
+    const snap = await getDoc(workerRef);
+    const nowMs = Date.now();
+    if (snap.exists()) {
+      await updateDoc(workerRef, suspend
+        ? {
+            isSuspendedByOwner: true,
+            isOnline: false,
+            ownerDecisionAtMs: nowMs,
+            updatedAt: serverTimestamp(),
+          }
+        : {
+            isSuspendedByOwner: false,
+            isOnline: true,
+            isIdPaused: false,
+            isAadhaarVerified: true,
+            idPausedReason: deleteField(),
+            idPausedAt: deleteField(),
+            idPausedUntil: deleteField(),
+            ownerDecisionAtMs: nowMs,
+            updatedAt: serverTimestamp(),
+          }
+      );
+    } else if (fallbackWorker) {
+      await setDoc(workerRef, {
+        ...sanitizeWorkerForFirestore({
+          ...fallbackWorker,
+          isSuspendedByOwner: suspend,
+          isOnline: suspend ? false : true,
+          isIdPaused: suspend ? fallbackWorker.isIdPaused : false,
+          isAadhaarVerified: suspend ? fallbackWorker.isAadhaarVerified : true,
+          ownerDecisionAtMs: nowMs,
+        }),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    } else {
+      return { ok: false, error: 'Worker record not found in cloud' };
+    }
+    return { ok: true };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `workers/${workerId}`);
+    return {
+      ok: false,
+      quotaExceeded: isFirestoreQuotaError(err),
+      permissionDenied: isFirestorePermissionError(err),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// Partial Owner Fee Unlock for Worker
+export async function updateWorkerFeeUnlockInFirestore(
+  workerId: string,
+  fallbackWorker?: WorkerProfile
+): Promise<FirestoreWriteResult> {
+  if (!db || !workerId) return { ok: false, error: 'Firestore unavailable' };
+  try {
+    const workerRef = doc(db, 'workers', workerId);
+    const snap = await getDoc(workerRef);
+    if (snap.exists()) {
+      await updateDoc(workerRef, {
+        isBlockedDueToUnpaidFee: false,
+        unpaidFeeAmount: 0,
+        unpaidFeeReason: deleteField(),
+        unpaidCustomerName: deleteField(),
+        unpaidBookingId: deleteField(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (fallbackWorker) {
+      await setDoc(workerRef, {
+        ...sanitizeWorkerForFirestore({
+          ...fallbackWorker,
+          isBlockedDueToUnpaidFee: false,
+          unpaidFeeAmount: 0,
+        }),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    }
+    return { ok: true };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `workers/${workerId}`);
+    return {
+      ok: false,
+      quotaExceeded: isFirestoreQuotaError(err),
+      permissionDenied: isFirestorePermissionError(err),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// Partial Customer Rating Update for Worker (only updates rating + reviewsCount)
+export async function updateWorkerRatingInFirestore(
+  workerId: string,
+  rating: number,
+  reviewsCount: number
+): Promise<FirestoreWriteResult> {
+  if (!db || !workerId) return { ok: false, error: 'Firestore unavailable' };
+  try {
+    const workerRef = doc(db, 'workers', workerId);
+    const snap = await getDoc(workerRef);
+    if (!snap.exists()) return { ok: true };
+    await updateDoc(workerRef, {
+      rating: Math.min(5, Math.max(0, Number(rating) || 0)),
+      reviewsCount: Math.min(1000000, Math.max(0, Math.round(reviewsCount) || 0)),
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `workers/${workerId}`);
+    return {
+      ok: false,
+      quotaExceeded: isFirestoreQuotaError(err),
+      permissionDenied: isFirestorePermissionError(err),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 // Sync customer profile to cloud Firestore
 export async function syncCustomerToFirestore(customer: CustomerProfile): Promise<FirestoreWriteResult> {
   if (!db) return { ok: false, error: 'Firestore unavailable' };
   try {
     const custRef = doc(db, 'customers', customer.id);
-    const phone10 = normalizeIndianPhone10(customer.phone);
     await setDoc(custRef, {
-      ...stripUndefined(customer),
-      ...(phone10.length === 10 ? { phone10 } : {}),
+      ...sanitizeCustomerForFirestore(customer),
       updatedAt: serverTimestamp(),
     }, { merge: true });
     return { ok: true };
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `customers/${customer.id}`);
+    return {
+      ok: false,
+      quotaExceeded: isFirestoreQuotaError(err),
+      permissionDenied: isFirestorePermissionError(err),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// Partial Owner Hold / Unhold update for Customer
+export async function updateCustomerOwnerHoldStatus(
+  customerId: string,
+  suspend: boolean,
+  fallbackCustomer?: CustomerProfile
+): Promise<FirestoreWriteResult> {
+  if (!db || !customerId) return { ok: false, error: 'Firestore unavailable' };
+  try {
+    const custRef = doc(db, 'customers', customerId);
+    const snap = await getDoc(custRef);
+    const nowMs = Date.now();
+    if (snap.exists()) {
+      await updateDoc(custRef, {
+        isSuspendedByOwner: suspend,
+        status: suspend ? 'suspended' : 'active',
+        ownerDecisionAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (fallbackCustomer) {
+      await setDoc(custRef, {
+        ...sanitizeCustomerForFirestore({
+          ...fallbackCustomer,
+          isSuspendedByOwner: suspend,
+          status: suspend ? 'suspended' : 'active',
+          ownerDecisionAtMs: nowMs,
+        }),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    } else {
+      return { ok: false, error: 'Customer record not found in cloud' };
+    }
+    return { ok: true };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `customers/${customerId}`);
     return {
       ok: false,
       quotaExceeded: isFirestoreQuotaError(err),

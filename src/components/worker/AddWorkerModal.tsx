@@ -27,7 +27,7 @@ import confetti from 'canvas-confetti';
 import { WorkerProfile, Language } from '../../types';
 import { CATEGORIES } from '../../data/mockData';
 import { soundManager } from '../../services/soundEffects';
-import { compressDocumentImageFile } from '../../utils/qrImageHelper';
+import { compressDocumentImageFile, compressAvatarImageFile } from '../../utils/qrImageHelper';
 import { validateIndianMobile10 } from '../../services/firebase';
 import { FirebasePhoneOtpBox } from '../common/FirebasePhoneOtpBox';
 
@@ -130,11 +130,15 @@ export const AddWorkerModal: React.FC<AddWorkerModalProps> = ({
     }
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      soundManager.playTap();
-      const file = files[0];
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    soundManager.playTap();
+    try {
+      const compressed = await compressAvatarImageFile(file);
+      setAvatar(compressed);
+      soundManager.playSuccess();
+    } catch {
       const reader = new FileReader();
       reader.onload = (event) => {
         if (event.target?.result) {
@@ -142,6 +146,8 @@ export const AddWorkerModal: React.FC<AddWorkerModalProps> = ({
         }
       };
       reader.readAsDataURL(file);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 

@@ -22,6 +22,7 @@ import { soundManager } from '../../services/soundEffects';
 import { validateIndianMobile10, signInCustomerWithGoogle, mapFirebaseAuthError } from '../../services/firebase';
 import { FirebasePhoneOtpBox } from '../common/FirebasePhoneOtpBox';
 import { getFreshPhoneGps, reverseGeocodePhoneCoords } from '../../utils/liveGpsService';
+import { compressAvatarImageFile } from '../../utils/qrImageHelper';
 
 interface AddCustomerModalProps {
   isOpen: boolean;
@@ -217,9 +218,15 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
     setLocality(item.locality);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
+    if (!file) return;
+    try {
+      const compressed = await compressAvatarImageFile(file);
+      setSelectedAvatar(compressed);
+      setShowCustomAvatarInput(false);
+      soundManager.playSuccess();
+    } catch {
       const reader = new FileReader();
       reader.onload = (uploadEvent) => {
         if (uploadEvent.target?.result) {
@@ -228,6 +235,8 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
         }
       };
       reader.readAsDataURL(file);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
